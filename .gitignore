@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.aws-sam/
+.DS_Store
+.next/

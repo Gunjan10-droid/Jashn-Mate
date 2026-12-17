@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #212A31;
+  --surface: #2E3944;
+  --primary: #124E66;
+  --muted: #748D92;
+  --text: #D3D9D4;
+  --accent: #124E66;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-primary: var(--primary);
+  --color-muted: var(--muted);
+  --color-text: var(--text);
+  --color-accent: var(--accent);
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+@keyframes twinkle {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.bulb { animation: twinkle 2s ease-in-out infinite; }
+
+.tw { animation: twinkle 2.4s ease-in-out infinite; }
+
+@keyframes sway {
+  0%, 100% { transform: rotate(-1.6deg); }
+  50% { transform: rotate(1.6deg); }
+}
+.sway { animation: sway 5s ease-in-out infinite; }
+
+@keyframes flicker {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.75; transform: scaleY(0.92); }
+}
+.flame { animation: flicker 0.9s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin-slow { animation: spin 120s linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bulb, .tw, .sway, .flame, .spin-slow { animation: none; }
+}
