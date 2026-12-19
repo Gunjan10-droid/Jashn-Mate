@@ -1,0 +1,103 @@
+import { randomUUID } from "node:crypto";
+import { S3Client } from "@aws-sdk/client-s3";
+import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
+import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import { z } from "zod";
+import { authenticated, bodyOf, HttpError, success, validate } from "../shared/http.mjs";
+import { deadline, publicJob, putJob, readJob, retention, updateJob } from "./extraction-jobs.mjs";
+
+const s3 = new S3Client({});
+const workflows = new SFNClient({});
+const bucket = process.env.UPLOAD_BUCKET;
+const types = {
+  image: { "image/jpeg": "jpg", "image/png": "png" },
+  pdf: { "application/pdf": "pdf" },
+  audio: {
+    "audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav",
+    "audio/x-wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav", "audio/mpeg": "mp3", "audio/mp4": "mp4", "audio/x-m4a": "mp4",
+  },
+};
+const limits = { image: 8 * 1024 ** 2, pdf: 20 * 1024 ** 2, audio: 20 * 1024 ** 2 };
+const reserveSchema = z.strictObject({
+  sourceType: z.enum(["audio", "image", "pdf"]),
+  contentType: z.string().min(1).max(80),
+  size: z.int().positive(),
+});
+const startSchema = z.discriminatedUnion("sourceType", [
+  z.strictObject({ sourceType: z.literal("text"), text: z.string().trim().min(1).max(8000) }),
+  z.strictObject({ sourceType: z.enum(["audio", "image", "pdf"]), uploadId: z.uuid(), purpose: z.literal("notes").optional() })
+    .refine((input) => !input.purpose || input.sourceType === "audio"),
+]);
+
+async function reserveUpload(userId, input) {
+  const { sourceType, contentType, size } = input;
+  const extension = Object.hasOwn(types[sourceType], contentType) ? types[sourceType][contentType] : null;
+  if (!extension) throw new HttpError(415, "UNSUPPORTED_FILE", "This file type is not supported.");
+  if (size > limits[sourceType]) {
+    throw new HttpError(413, "FILE_TOO_LARGE", "This file exceeds the upload size limit.");
+  }
+  const id = randomUUID();
+  const key = "incoming/" + id + "." + extension;
+  const upload = await createPresignedPost(s3, {
+    Bucket: bucket, Key: key, Expires: 300, Fields: { "Content-Type": contentType },
+    Conditions: [["eq", "$Content-Type", contentType], ["content-length-range", size, size]],
+  });
+  await putJob({
+    userId, id, sourceType, contentType, size, extension, key,
+    status: "awaiting_upload", reservationUntil: Date.now() + 10 * 60_000, expiresAt: retention(),
+  });
+  return success({ id, ...upload }, 201);
+}
+
+async function start(userId, request) {
+  let job;
+  if (request.sourceType === "text") {
+    job = {
+      userId, id: randomUUID(), sourceType: "text", text: request.text,
+      status: "queued", deadlineAt: deadline(), expiresAt: retention(),
+    };
+    await putJob(job);
+  } else {
+    job = await readJob(userId, request.uploadId);
+    if (job.sourceType !== request.sourceType) {
+      throw new HttpError(422, "UPLOAD_MISMATCH", "Select a file that matches the input method.");
+    }
+    if (job.status === "awaiting_upload") {
+      if (job.reservationUntil <= Date.now()) {
+        throw new HttpError(410, "UPLOAD_EXPIRED", "The upload expired. Upload the invitation again.");
+      }
+      job = await updateJob(userId, job.id, { status: "queued", deadlineAt: deadline(), ...(request.purpose && { purpose: request.purpose }) }, "awaiting_upload");
+    }
+  }
+
+  if (request.purpose && job.purpose !== request.purpose) {
+    throw new HttpError(409, "JOB_PURPOSE_MISMATCH", "Upload the recording again to start a transcription.");
+  }
+  if (job.status === "queued" && job.deadlineAt > Date.now()) {
+    try {
+      await workflows.send(new StartExecutionCommand({
+        stateMachineArn: process.env.EXTRACTION_WORKFLOW,
+        name: job.id,
+        input: JSON.stringify({ userId, id: job.id }),
+      }));
+    } catch (error) {
+      if (error.name !== "ExecutionAlreadyExists") throw error;
+    }
+  }
+  return success(publicJob(job), 202);
+}
+
+export const handler = authenticated(async (request, userId) => {
+  switch (request.routeKey) {
+    case "POST /uploads/presign":
+      return reserveUpload(userId, validate(reserveSchema, bodyOf(request)));
+    case "POST /events/extract":
+      return start(userId, validate(startSchema, bodyOf(request)));
+    case "GET /events/extract/{jobId}": {
+      const id = validate(z.uuid(), request.pathParameters?.jobId);
+      return success(publicJob(await readJob(userId, id)));
+    }
+    default:
+      throw new HttpError(404, "ROUTE_NOT_FOUND", "This route was not found.");
+  }
+});

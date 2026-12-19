@@ -1,8 +1,2 @@
-export default function Page() {
-  return (
-    <div>
-      <h1 className="text-3xl font-bold">Gift assistant</h1>
-      <p className="mt-2 text-muted">Work in progress. The owner builds this feature inside this folder.</p>
-    </div>
-  );
-}
+import GiftsPage from "@/components/gifts/GiftsPage";
+export default function Page() { return <GiftsPage />; }

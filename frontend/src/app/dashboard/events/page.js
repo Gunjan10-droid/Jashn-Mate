@@ -1,8 +1,5 @@
-export default function Page() {
-  return (
-    <div>
-      <h1 className="text-3xl font-bold">Event planner</h1>
-      <p className="mt-2 text-muted">Work in progress. The owner builds this feature inside this folder.</p>
-    </div>
-  );
+import EventsList from "@/components/events/EventsList";
+
+export default function EventsPage() {
+  return <EventsList />;
 }

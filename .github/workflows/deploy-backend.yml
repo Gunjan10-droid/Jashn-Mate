@@ -1,0 +1,165 @@
+name: Deploy Jashn-Mate backend
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'infrastructure/**'
+      - '.github/workflows/deploy-backend.yml'
+
+permissions: {}
+
+concurrency:
+  group: jashn-mate-events-ap-south-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'aryan24cse109-dev/Jashn-Mate' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ap-south-1
+      AWS_ACCOUNT_ID: '026586941792'
+      SAM_CLI_TELEMETRY: '0'
+      AWS_EC2_METADATA_DISABLED: 'true'
+      STACK_NAME: jashn-mate-events
+      AWS_GITHUB_DEPLOY_ROLE_ARN: ${{ vars.AWS_GITHUB_DEPLOY_ROLE_ARN }}
+      AWS_CLOUDFORMATION_ROLE_ARN: ${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}
+      AWS_DEPLOYMENT_ARTIFACT_BUCKET: ${{ vars.AWS_DEPLOYMENT_ARTIFACT_BUCKET }}
+      AWS_RUNTIME_BOUNDARY_ARN: ${{ vars.AWS_RUNTIME_BOUNDARY_ARN }}
+      COGNITO_ISSUER: ${{ vars.COGNITO_ISSUER }}
+      COGNITO_APP_CLIENT_ID: ${{ vars.COGNITO_APP_CLIENT_ID }}
+      FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+      BEDROCK_MODEL_ID: ${{ vars.BEDROCK_MODEL_ID }}
+      BEDROCK_RESOURCE_ARNS: ${{ vars.BEDROCK_RESOURCE_ARNS }}
+      BEDROCK_REGION: ${{ vars.BEDROCK_REGION }}
+      COGNITO_USERINFO_ORIGIN: ${{ vars.COGNITO_USERINFO_ORIGIN }}
+      NOTIFICATION_FROM: ${{ vars.NOTIFICATION_FROM }}
+      NOTIFICATION_IDENTITY_ARN: ${{ vars.NOTIFICATION_IDENTITY_ARN }}
+      NOTIFICATION_SES_REGION: ${{ vars.NOTIFICATION_SES_REGION }}
+      PROVISION_NAVIGATION_MAP_KEY: ${{ vars.PROVISION_NAVIGATION_MAP_KEY }}
+    steps:
+      - name: Check out the deployment commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Lambda-compatible Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Set up AWS SAM
+        uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+        with:
+          version: '1.175.0'
+
+      - name: Check deployment inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=(AWS_GITHUB_DEPLOY_ROLE_ARN AWS_CLOUDFORMATION_ROLE_ARN AWS_DEPLOYMENT_ARTIFACT_BUCKET
+                    AWS_RUNTIME_BOUNDARY_ARN COGNITO_ISSUER COGNITO_APP_CLIENT_ID FRONTEND_ORIGIN
+                    BEDROCK_MODEL_ID BEDROCK_RESOURCE_ARNS)
+          for name in "${required[@]}"; do
+            if [[ -z "${!name}" ]]; then
+              printf '::error::Missing repository variable %s\n' "$name"
+              exit 1
+            fi
+          done
+          if [[ "$AWS_GITHUB_DEPLOY_ROLE_ARN" != "arn:aws:iam::$AWS_ACCOUNT_ID:role/JashnMateGitHubDeployRole" ||
+                "$AWS_CLOUDFORMATION_ROLE_ARN" != "arn:aws:iam::$AWS_ACCOUNT_ID:role/JashnMateCloudFormationRole" ||
+                "$AWS_RUNTIME_BOUNDARY_ARN" != "arn:aws:iam::$AWS_ACCOUNT_ID:policy/JashnMateRuntimeBoundary" ||
+                "$AWS_DEPLOYMENT_ARTIFACT_BUCKET" != "jashn-mate-deploy-artifacts-$AWS_ACCOUNT_ID-$AWS_REGION" ]]; then
+            echo '::error::Deployment variables must match the intended bootstrap outputs.'
+            exit 1
+          fi
+
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          variables = {
+              "RuntimePermissionsBoundaryArn": "AWS_RUNTIME_BOUNDARY_ARN",
+              "CognitoIssuer": "COGNITO_ISSUER",
+              "CognitoAppClientId": "COGNITO_APP_CLIENT_ID",
+              "FrontendOrigin": "FRONTEND_ORIGIN",
+              "BedrockModelId": "BEDROCK_MODEL_ID",
+              "BedrockResourceArns": "BEDROCK_RESOURCE_ARNS",
+              "BedrockRegion": "BEDROCK_REGION",
+              "CognitoUserInfoOrigin": "COGNITO_USERINFO_ORIGIN",
+              "NotificationFrom": "NOTIFICATION_FROM",
+              "NotificationIdentityArn": "NOTIFICATION_IDENTITY_ARN",
+              "NotificationSesRegion": "NOTIFICATION_SES_REGION",
+              "ProvisionNavigationMapKey": "PROVISION_NAVIGATION_MAP_KEY",
+          }
+          params = {key: os.environ.get(name, "") for key, name in variables.items()}
+          params["ProvisionNavigationMapKey"] = params["ProvisionNavigationMapKey"] or "false"
+          email = [params[key] for key in ("CognitoUserInfoOrigin", "NotificationFrom", "NotificationIdentityArn")]
+          if any(email) and not all(email):
+              raise SystemExit("Set all three SES settings together, or leave all three empty.")
+          if params["ProvisionNavigationMapKey"] not in ("true", "false"):
+              raise SystemExit("PROVISION_NAVIGATION_MAP_KEY must be true or false.")
+          if any(not part.strip() or part != part.strip() for part in params["BedrockResourceArns"].split(",")):
+              raise SystemExit("BEDROCK_RESOURCE_ARNS must be comma-separated with no surrounding spaces.")
+          out = Path(os.environ["RUNNER_TEMP"]) / "jashn-mate-sam-parameters.json"
+          out.write_text(json.dumps(params), encoding="utf-8")
+          PY
+
+      - name: Validate the application SAM template
+        run: sam validate --lint --template-file infrastructure/template.yaml --region "$AWS_REGION"
+
+      - name: Install locked backend dependencies
+        working-directory: backend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run backend tests
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/backend-tests.tap"
+          npm test -- --test-reporter=tap | tee "$report"
+          if ! grep -Eq '^# tests [1-9][0-9]*$' "$report"; then
+            echo '::error::Node did not discover any backend tests.'
+            exit 1
+          fi
+
+      - name: Build the application SAM template
+        run: sam build --template-file infrastructure/template.yaml
+
+      - name: Assume the GitHub OIDC deploy role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
+          role-to-assume: ${{ env.AWS_GITHUB_DEPLOY_ROLE_ARN }}
+          role-session-name: jashn-mate-${{ github.run_id }}-${{ github.run_attempt }}
+          unset-current-credentials: true
+
+      - name: Deploy the existing application stack
+        shell: bash
+        run: |
+          sam deploy \
+            --template-file .aws-sam/build/template.yaml \
+            --stack-name "$STACK_NAME" \
+            --region "$AWS_REGION" \
+            --s3-bucket "$AWS_DEPLOYMENT_ARTIFACT_BUCKET" \
+            --s3-prefix "$STACK_NAME" \
+            --role-arn "$AWS_CLOUDFORMATION_ROLE_ARN" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides "file://$RUNNER_TEMP/jashn-mate-sam-parameters.json" \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset
