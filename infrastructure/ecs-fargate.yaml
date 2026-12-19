@@ -1,0 +1,218 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional FestiSync agent container deployment on Amazon ECS Fargate (Docker image already built and pushed to ECR).
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: ECR image URI for the backend/agent Docker image.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 10
+  ContainerPort:
+    Type: Number
+    Default: 8000
+  AssignPublicIp:
+    Type: String
+    Default: ENABLED
+    AllowedValues: [ENABLED, DISABLED]
+  AllowedCidr:
+    Type: String
+    Default: 0.0.0.0/0
+  Provider:
+    Type: String
+    Default: auto
+    AllowedValues: [auto, openai, bedrock, heuristic]
+  BedrockEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-pro-v1:0
+  AgentCoreEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  AgentCoreRegion:
+    Type: String
+    Default: us-east-1
+  AgentCoreMemoryId:
+    Type: String
+    Default: ''
+  AgentCoreRuntimeArn:
+    Type: String
+    Default: ''
+  AgentCoreGatewayUrl:
+    Type: String
+    Default: ''
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub 'festsync-${AWS::StackName}'
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/festsync/${AWS::StackName}/agent'
+      RetentionInDays: 14
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FestiSyncAgentAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DescribeTable]
+                Resource: '*'
+              - Effect: Allow
+                Action: [rds-data:ExecuteStatement]
+                Resource: '*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ses:SendEmail, ses:SendRawEmail]
+                Resource: '*'
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeAgentRuntime
+                  - bedrock-agentcore:CreateEvent
+                  - bedrock-agentcore:RetrieveMemoryRecords
+                  - bedrock-agentcore:ListMemoryRecords
+                Resource: '*'
+              - Effect: Allow
+                Action: [sagemaker:InvokeEndpoint]
+                Resource: '*'
+              - Effect: Allow
+                Action: [lambda:InvokeFunction]
+                Resource: '*'
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: FestiSync agent container HTTP access
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !Ref ContainerPort
+          ToPort: !Ref ContainerPort
+          CidrIp: !Ref AllowedCidr
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub 'festsync-agent-${AWS::StackName}'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: festsync-agent
+          Image: !Ref ImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+              Protocol: tcp
+          Environment:
+            - Name: AGENT_PROVIDER
+              Value: !Ref Provider
+            - Name: AGENT_BEDROCK_ENABLED
+              Value: !Ref BedrockEnabled
+            - Name: AGENT_BEDROCK_MODEL_ID
+              Value: !Ref BedrockModelId
+            - Name: AGENT_BEDROCK_REGION
+              Value: !Ref AWS::Region
+            - Name: AGENT_AWS_REGION
+              Value: !Ref AWS::Region
+            - Name: AGENT_AGENTCORE_ENABLED
+              Value: !Ref AgentCoreEnabled
+            - Name: AGENT_AGENTCORE_REGION
+              Value: !Ref AgentCoreRegion
+            - Name: AGENT_AGENTCORE_MEMORY_ID
+              Value: !Ref AgentCoreMemoryId
+            - Name: AGENT_AGENTCORE_RUNTIME_ARN
+              Value: !Ref AgentCoreRuntimeArn
+            - Name: AGENT_AGENTCORE_GATEWAY_URL
+              Value: !Ref AgentCoreGatewayUrl
+            - Name: AGENT_LOG_LEVEL
+              Value: INFO
+            - Name: AGENT_STORE_BACKEND
+              Value: auto
+            - Name: AGENT_STORE_PATH
+              Value: /data/agent_store.json
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: CapacityProviderAssociation
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      TaskDefinition: !Ref TaskDefinition
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: !Ref AssignPublicIp
+          SecurityGroups: [!Ref SecurityGroup]
+          Subnets: !Ref SubnetIds
+
+  CapacityProviderAssociation:
+    Type: AWS::ECS::ClusterCapacityProviderAssociations
+    Properties:
+      Cluster: !Ref Cluster
+      CapacityProviders: [FARGATE]
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 1
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  TaskDefinitionArn:
+    Value: !Ref TaskDefinition
+  LogGroupName:
+    Value: !Ref LogGroup
+  ContainerSecurityGroup:
+    Value: !Ref SecurityGroup
