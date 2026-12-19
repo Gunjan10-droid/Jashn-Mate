@@ -1,8 +1,2 @@
-export default function Page() {
-  return (
-    <div>
-      <h1 className="text-3xl font-bold">Reminders</h1>
-      <p className="mt-2 text-muted">Work in progress. The owner builds this feature inside this folder.</p>
-    </div>
-  );
-}
+import RemindersPage from "@/components/reminders/RemindersPage";
+export default function Page() { return <RemindersPage />; }

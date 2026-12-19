@@ -1,0 +1,25 @@
+{
+  "name": "jashn-mate-backend",
+  "version": "0.2.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.900.0",
+    "@aws-sdk/client-dynamodb": "^3.900.0",
+    "@aws-sdk/client-geo-places": "^3.900.0",
+    "@aws-sdk/client-geo-routes": "^3.900.0",
+    "@aws-sdk/client-s3": "^3.900.0",
+    "@aws-sdk/client-sesv2": "^3.900.0",
+    "@aws-sdk/client-sfn": "^3.900.0",
+    "@aws-sdk/client-textract": "^3.900.0",
+    "@aws-sdk/client-transcribe": "^3.900.0",
+    "@aws-sdk/lib-dynamodb": "^3.900.0",
+    "@aws-sdk/s3-presigned-post": "^3.900.0",
+    "zod": "^4.6.7"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
