@@ -1,0 +1,172 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional single-instance FestiSync deployment on EC2 or Lightsail using the agent Docker image. This is an alternative to the Lambda/ECS templates, not used by the default deployment.
+
+Parameters:
+  ComputeMode:
+    Type: String
+    Default: None
+    AllowedValues: [None, EC2, Lightsail]
+  ImageUri:
+    Type: String
+    Description: Container image URI (for example an ECR image URI).
+  VpcId:
+    Type: String
+    Default: ''
+    Description: VPC ID used only when ComputeMode=EC2 (leave empty to use the default VPC).
+  AllowedCidr:
+    Type: String
+    Default: 0.0.0.0/0
+  InstanceType:
+    Type: String
+    Default: t3.small
+  LightsailBundleId:
+    Type: String
+    Default: nano_3_0
+  LightsailBlueprintId:
+    Type: String
+    Default: amazon_linux_2023
+  Provider:
+    Type: String
+    Default: auto
+  BedrockEnabled:
+    Type: String
+    Default: 'false'
+  AgentCoreEnabled:
+    Type: String
+    Default: 'false'
+  AgentCoreMemoryId:
+    Type: String
+    Default: ''
+  AgentCoreRuntimeArn:
+    Type: String
+    Default: ''
+  AgentCoreGatewayUrl:
+    Type: String
+    Default: ''
+  AgentCoreRegion:
+    Type: String
+    Default: us-east-1
+  SesSender:
+    Type: String
+    Default: ''
+  AmazonLinuxAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  IsEC2: !Equals [!Ref ComputeMode, EC2]
+  IsLightsail: !Equals [!Ref ComputeMode, Lightsail]
+
+Resources:
+  EC2InstanceRole:
+    Type: AWS::IAM::Role
+    Condition: IsEC2
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: FestiSyncAgentAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DescribeTable, rds-data:ExecuteStatement]
+                Resource: '*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ses:SendEmail, ses:SendRawEmail, bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream, sagemaker:InvokeEndpoint]
+                Resource: '*'
+              - Effect: Allow
+                Action: [bedrock-agentcore:InvokeAgentRuntime, bedrock-agentcore:CreateEvent, bedrock-agentcore:RetrieveMemoryRecords, bedrock-agentcore:ListMemoryRecords, lambda:InvokeFunction]
+                Resource: '*'
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: IsEC2
+    Properties:
+      Roles: [!Ref EC2InstanceRole]
+
+  EC2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: IsEC2
+    Properties:
+      GroupDescription: FestiSync agent HTTP access
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          CidrIp: !Ref AllowedCidr
+
+  AgentEC2Instance:
+    Type: AWS::EC2::Instance
+    Condition: IsEC2
+    Properties:
+      ImageId: !Ref AmazonLinuxAmi
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      SecurityGroupIds: [!Ref EC2SecurityGroup]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y docker
+          systemctl enable --now docker
+          docker run -d --restart always --name festsync-agent -p 8000:8000 \
+            -e AGENT_PROVIDER=${Provider} \
+            -e AGENT_BEDROCK_ENABLED=${BedrockEnabled} \
+            -e AGENT_AGENTCORE_ENABLED=${AgentCoreEnabled} \
+            -e AGENT_AGENTCORE_MEMORY_ID=${AgentCoreMemoryId} \
+            -e AGENT_AGENTCORE_RUNTIME_ARN=${AgentCoreRuntimeArn} \
+            -e AGENT_AGENTCORE_GATEWAY_URL=${AgentCoreGatewayUrl} \
+            -e AGENT_AGENTCORE_REGION=${AgentCoreRegion} \
+            -e AGENT_SES_SENDER=${SesSender} \
+            -e AGENT_STORE_BACKEND=auto \
+            -e AGENT_STORE_PATH=/data/agent_store.json \
+            ${ImageUri}
+      Tags:
+        - Key: Name
+          Value: !Sub 'festsync-agent-${AWS::StackName}'
+
+  AgentLightsailInstance:
+    Type: AWS::Lightsail::Instance
+    Condition: IsLightsail
+    Properties:
+      InstanceName: !Sub 'festsync-agent-${AWS::StackName}'
+      BlueprintId: !Ref LightsailBlueprintId
+      BundleId: !Ref LightsailBundleId
+      AvailabilityZone: !Select [0, !GetAZs '']
+      UserData: !Sub |
+        #!/bin/bash
+        set -euxo pipefail
+        dnf install -y docker
+        systemctl enable --now docker
+        docker run -d --restart always --name festsync-agent -p 8000:8000 \
+          -e AGENT_PROVIDER=${Provider} \
+          -e AGENT_BEDROCK_ENABLED=${BedrockEnabled} \
+          -e AGENT_AGENTCORE_ENABLED=${AgentCoreEnabled} \
+          -e AGENT_AGENTCORE_MEMORY_ID=${AgentCoreMemoryId} \
+          -e AGENT_AGENTCORE_RUNTIME_ARN=${AgentCoreRuntimeArn} \
+          -e AGENT_AGENTCORE_GATEWAY_URL=${AgentCoreGatewayUrl} \
+          -e AGENT_AGENTCORE_REGION=${AgentCoreRegion} \
+          -e AGENT_SES_SENDER=${SesSender} \
+          -e AGENT_STORE_BACKEND=auto \
+          -e AGENT_STORE_PATH=/data/agent_store.json \
+          ${ImageUri}
+
+Outputs:
+  EC2PublicIp:
+    Condition: IsEC2
+    Value: !GetAtt AgentEC2Instance.PublicIp
+  LightsailPublicIp:
+    Condition: IsLightsail
+    Value: !GetAtt AgentLightsailInstance.PublicIpAddress
+  AgentPort:
+    Value: '8000'

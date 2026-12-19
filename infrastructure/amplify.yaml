@@ -1,0 +1,65 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional AWS Amplify Hosting for the FestiSync Next.js frontend (monorepo app root frontend).
+
+Parameters:
+  RepositoryUrl:
+    Type: String
+    Description: HTTPS URL of the GitHub/GitLab/Bitbucket repository.
+  OAuthToken:
+    Type: String
+    NoEcho: true
+    Description: Repository access token for Amplify.
+  BranchName:
+    Type: String
+    Default: main
+  AppRoot:
+    Type: String
+    Default: frontend
+  AgentApiUrl:
+    Type: String
+    Default: ''
+    Description: Public URL of the FestiSync agent API (API Gateway or ALB).
+
+Resources:
+  AmplifyServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: amplify.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess-Amplify
+
+  AmplifyApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Sub 'festsync-frontend-${AWS::StackName}'
+      Repository: !Ref RepositoryUrl
+      OauthToken: !Ref OAuthToken
+      Platform: WEB_COMPUTE
+      IAMServiceRole: !GetAtt AmplifyServiceRole.Arn
+      EnvironmentVariables:
+        - Name: AMPLIFY_MONOREPO_APP_ROOT
+          Value: !Ref AppRoot
+        - Name: NEXT_PUBLIC_AGENT_API_URL
+          Value: !Ref AgentApiUrl
+
+  MainBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt AmplifyApp.AppId
+      BranchName: !Ref BranchName
+      Stage: PRODUCTION
+      EnableAutoBuild: true
+
+Outputs:
+  AmplifyAppId:
+    Value: !GetAtt AmplifyApp.AppId
+  AmplifyDefaultDomain:
+    Value: !GetAtt AmplifyApp.DefaultDomain
+  BranchUrl:
+    Value: !Sub 'https://${BranchName}.${AmplifyApp.DefaultDomain}'

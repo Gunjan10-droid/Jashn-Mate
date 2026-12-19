@@ -1,0 +1,252 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: FestiSync AI agent API with fail-open AWS integrations (API Gateway HTTP API, Lambda, DynamoDB, S3, SES, Bedrock/AgentCore, SageMaker AI, Cognito-ready app auth).
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+  StoreBackend:
+    Type: String
+    Default: dynamodb
+    AllowedValues: [auto, json, dynamodb, rds, memory]
+  RdsClusterArn:
+    Type: String
+    Default: ''
+  RdsSecretArn:
+    Type: String
+    Default: ''
+  RdsDatabase:
+    Type: String
+    Default: festsync
+  Provider:
+    Type: String
+    Default: auto
+    AllowedValues: [auto, openai, bedrock, heuristic]
+  BedrockEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-pro-v1:0
+  AgentCoreEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  AgentCoreRegion:
+    Type: String
+    Default: us-east-1
+  AgentCoreMemoryId:
+    Type: String
+    Default: ''
+  AgentCoreRuntimeArn:
+    Type: String
+    Default: ''
+  AgentCoreGatewayUrl:
+    Type: String
+    Default: ''
+  SesSender:
+    Type: String
+    Default: ''
+  CorsOrigins:
+    Type: String
+    Default: '*'
+  SageMakerEndpointName:
+    Type: String
+    Default: ''
+  CognitoUserPoolId:
+    Type: String
+    Default: ''
+  CognitoAppClientId:
+    Type: String
+    Default: ''
+  CognitoRegion:
+    Type: String
+    Default: ''
+  CognitoRequired:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  LogRetentionInDays:
+    Type: Number
+    Default: 14
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [x86_64]
+    Timeout: 60
+    MemorySize: 512
+    Environment:
+      Variables:
+        AGENT_PROVIDER: !Ref Provider
+        AGENT_BEDROCK_ENABLED: !Ref BedrockEnabled
+        AGENT_BEDROCK_MODEL_ID: !Ref BedrockModelId
+        AGENT_BEDROCK_REGION: !Ref AWS::Region
+        AGENT_AWS_REGION: !Ref AWS::Region
+        AGENT_AGENTCORE_ENABLED: !Ref AgentCoreEnabled
+        AGENT_AGENTCORE_REGION: !Ref AgentCoreRegion
+        AGENT_AGENTCORE_MEMORY_ID: !Ref AgentCoreMemoryId
+        AGENT_AGENTCORE_RUNTIME_ARN: !Ref AgentCoreRuntimeArn
+        AGENT_AGENTCORE_GATEWAY_URL: !Ref AgentCoreGatewayUrl
+        AGENT_SES_SENDER: !Ref SesSender
+        AGENT_SES_REGION: !Ref AWS::Region
+        AGENT_SAGEMAKER_ENDPOINT_NAME: !Ref SageMakerEndpointName
+        AGENT_SAGEMAKER_REGION: !Ref AWS::Region
+        AGENT_COGNITO_USER_POOL_ID: !Ref CognitoUserPoolId
+        AGENT_COGNITO_APP_CLIENT_ID: !Ref CognitoAppClientId
+        AGENT_COGNITO_REGION: !Ref CognitoRegion
+        AGENT_COGNITO_REQUIRED: !Ref CognitoRequired
+        AGENT_LOG_LEVEL: INFO
+        AGENT_CORS_ORIGINS: !Ref CorsOrigins
+
+Resources:
+  AgentStateTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  AgentApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/agent/
+      Handler: handler.handler
+      Description: FestiSync conversational AI agent API
+      Environment:
+        Variables:
+          AGENT_STORE_BACKEND: !Ref StoreBackend
+          AGENT_DYNAMODB_TABLE: !Ref AgentStateTable
+          AGENT_DYNAMODB_REGION: !Ref AWS::Region
+          AGENT_DYNAMODB_STATE_KEY: STATE
+          AGENT_RDS_CLUSTER_ARN: !Ref RdsClusterArn
+          AGENT_RDS_SECRET_ARN: !Ref RdsSecretArn
+          AGENT_RDS_DATABASE: !Ref RdsDatabase
+          AGENT_RDS_REGION: !Ref AWS::Region
+          AGENT_S3_BUCKET: !Ref ArtifactsBucket
+          AGENT_S3_REGION: !Ref AWS::Region
+          AGENT_S3_PREFIX: festsync
+          AGENT_OPS_LAMBDA_NAME: !Ref OpsWorkerFunction
+          AGENT_OPS_LAMBDA_REGION: !Ref AWS::Region
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action: [lambda:InvokeFunction]
+              Resource: !GetAtt OpsWorkerFunction.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DescribeTable]
+              Resource: !GetAtt AgentStateTable.Arn
+            - Effect: Allow
+              Action: [rds-data:ExecuteStatement, secretsmanager:GetSecretValue]
+              Resource: '*'
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+              Resource: !Sub '${ArtifactsBucket.Arn}/*'
+            - Effect: Allow
+              Action: [s3:ListBucket]
+              Resource: !GetAtt ArtifactsBucket.Arn
+            - Effect: Allow
+              Action: [ses:SendEmail, ses:SendRawEmail]
+              Resource: '*'
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - bedrock-agentcore:InvokeAgentRuntime
+                - bedrock-agentcore:CreateEvent
+                - bedrock-agentcore:RetrieveMemoryRecords
+                - bedrock-agentcore:ListMemoryRecords
+              Resource: '*'
+            - Effect: Allow
+              Action: [sagemaker:InvokeEndpoint]
+              Resource: !Sub 'arn:aws:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/*'
+      Events:
+        ApiRoot:
+          Type: HttpApi
+          Properties:
+            Path: /
+            Method: ANY
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+
+  OpsWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: ops_worker.lambda_handler
+      Description: FestiSync AWS operations worker (calendar export, budget/gift/event jobs, SES email)
+      Timeout: 30
+      Environment:
+        Variables:
+          LOG_LEVEL: INFO
+          OPS_SES_SENDER: !Ref SesSender
+          OPS_EXPORT_BUCKET: !Ref ArtifactsBucket
+          AGENT_AWS_REGION: !Ref AWS::Region
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action: [ses:SendEmail, ses:SendRawEmail]
+              Resource: '*'
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub '${ArtifactsBucket.Arn}/*'
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API base URL for the FestiSync agent
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/
+  AgentApiFunctionArn:
+    Value: !GetAtt AgentApiFunction.Arn
+  OpsWorkerFunctionArn:
+    Value: !GetAtt OpsWorkerFunction.Arn
+  AgentStateTableName:
+    Description: DynamoDB table storing the agent state document
+    Value: !Ref AgentStateTable
+  ArtifactsBucketName:
+    Description: S3 bucket for agent artifacts and calendar exports
+    Value: !Ref ArtifactsBucket
+  AgentCoreStatus:
+    Description: AgentCore integration is optional and fail-open
+    Value: !Sub 'enabled=${AgentCoreEnabled} region=${AgentCoreRegion}'
+  SageMakerStatus:
+    Description: SageMaker AI endpoint name (empty if not enabled)
+    Value: !Ref SageMakerEndpointName

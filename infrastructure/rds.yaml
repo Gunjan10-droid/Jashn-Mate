@@ -1,0 +1,76 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional Amazon RDS Aurora PostgreSQL Serverless v2 cluster used as an alternative agent state store through the RDS Data API.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  DatabaseName:
+    Type: String
+    Default: festsync
+  MasterUsername:
+    Type: String
+    Default: festsyncadmin
+  EngineVersion:
+    Type: String
+    Default: '15.4'
+  MinCapacity:
+    Type: Number
+    Default: 0.5
+  MaxCapacity:
+    Type: Number
+    Default: 2
+
+Resources:
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: FestiSync agent Aurora subnets
+      SubnetIds: !Ref SubnetIds
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: FestiSync agent Aurora cluster (access through RDS Data API)
+      VpcId: !Ref VpcId
+
+  AgentDBCluster:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Snapshot
+    Properties:
+      Engine: aurora-postgresql
+      EngineVersion: !Ref EngineVersion
+      DatabaseName: !Ref DatabaseName
+      MasterUsername: !Ref MasterUsername
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VpcSecurityGroupIds: [!Ref DBSecurityGroup]
+      EnableHttpEndpoint: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !Ref MinCapacity
+        MaxCapacity: !Ref MaxCapacity
+      StorageEncrypted: true
+      BackupRetentionPeriod: 7
+
+  AgentDBInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref AgentDBCluster
+      Engine: aurora-postgresql
+      DBInstanceClass: db.serverless
+      PubliclyAccessible: false
+
+Outputs:
+  ClusterArn:
+    Description: Set AGENT_RDS_CLUSTER_ARN to this value
+    Value: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:cluster:${AgentDBCluster}'
+  EndpointAddress:
+    Value: !GetAtt AgentDBCluster.Endpoint.Address
+  SecretArn:
+    Description: Set AGENT_RDS_SECRET_ARN to this value
+    Value: !GetAtt AgentDBCluster.MasterUserSecret.SecretArn
+  DatabaseName:
+    Value: !Ref DatabaseName
+  DataApiHint:
+    Value: Set AGENT_STORE_BACKEND=rds, AGENT_RDS_CLUSTER_ARN, AGENT_RDS_SECRET_ARN, AGENT_RDS_DATABASE and grant rds-data:ExecuteStatement plus secretsmanager:GetSecretValue to the agent role.
