@@ -1,0 +1,106 @@
+/* Festival layer: palette fades, ambient canvas, fairy lights and entrance motion.
+   Colours arrive as inline custom properties on .jm-shell (see lib/festive-theme.js). */
+
+@property --jm-navy  { syntax: "<color>"; inherits: true; initial-value: #111827; }
+@property --jm-slate { syntax: "<color>"; inherits: true; initial-value: #1e293b; }
+@property --jm-ivory { syntax: "<color>"; inherits: true; initial-value: #faf8f4; }
+@property --jm-paper { syntax: "<color>"; inherits: true; initial-value: #fffefa; }
+@property --jm-gold  { syntax: "<color>"; inherits: true; initial-value: #d4a853; }
+@property --jm-pine  { syntax: "<color>"; inherits: true; initial-value: #256d57; }
+@property --jm-rose  { syntax: "<color>"; inherits: true; initial-value: #c2415a; }
+@property --jm-line  { syntax: "<color>"; inherits: true; initial-value: #e6e1d8; }
+
+.jm-shell {
+  --jm-display: var(--font-display), Georgia, serif;
+  transition: --jm-navy .8s ease, --jm-slate .8s ease, --jm-ivory .8s ease, --jm-paper .8s ease,
+    --jm-gold .8s ease, --jm-pine .8s ease, --jm-rose .8s ease, --jm-line .8s ease;
+  background: transparent; /* the themed backdrop paints behind the workspace */
+}
+
+.jm-workspace { position: relative; z-index: 1; }
+.jm-sidebar { z-index: 2; }
+
+/* Type: a soft serif for titles gives the dashboard its elegant tone. */
+.jm-main h1, .jm-welcome h1, .jm-brand-name, .jm-santa-title { font-family: var(--jm-display); font-weight: 600; letter-spacing: -.02em; }
+.jm-welcome h1 { letter-spacing: -.03em; }
+
+/* Sidebar and drawer */
+.jm-sidebar, .jm-drawer { background: linear-gradient(180deg, var(--jm-navy), color-mix(in srgb, var(--jm-navy) 70%, var(--jm-slate))); }
+.jm-sidebar::after {
+  content: ""; position: absolute; inset: 0 0 0 auto; width: 2px; pointer-events: none;
+  background: linear-gradient(180deg, transparent, var(--jm-gold), transparent); background-size: 100% 220%;
+  animation: jm-edge 6s ease-in-out infinite; opacity: .7;
+}
+.jm-nav-item { transition: background-color .15s ease, color .15s ease, transform .2s ease; }
+.jm-nav-item:is(a:hover) { transform: translateX(3px); }
+.jm-nav-item.is-active { background: color-mix(in srgb, var(--jm-gold) 16%, transparent); box-shadow: inset 3px 0 var(--jm-gold), 0 0 22px -8px var(--jm-gold); }
+.jm-brand-icon { background: var(--jm-gold); animation: jm-bob 5s ease-in-out infinite; box-shadow: 0 0 0 4px color-mix(in srgb, var(--jm-gold) 25%, transparent); }
+
+/* Header with twinkling fairy lights */
+.jm-header { position: relative; background: color-mix(in srgb, var(--jm-paper) 88%, transparent); backdrop-filter: blur(10px); z-index: 3; }
+.jm-garland { position: absolute; left: 0; right: 0; top: 100%; height: 72px; overflow: hidden; pointer-events: none; }
+.jm-garland svg { display: block; width: auto; height: 72px; stroke-width: revert; }
+.jm-bulb { animation: jm-bulb 2.6s ease-in-out infinite; animation-delay: calc(var(--i) * -0.23s); transform-box: fill-box; }
+.jm-bulb-body { fill: var(--c); filter: drop-shadow(0 0 3px var(--c)); }
+.jm-bulb-glow { fill: var(--c); opacity: .3; filter: blur(4px); }
+@keyframes jm-bulb { 0%, 100% { opacity: .55; } 45% { opacity: 1; } }
+
+.jm-festive-picker { display: flex; align-items: center; gap: .5rem; }
+.jm-festive-chip { display: none; align-items: center; gap: .5rem; padding: .25rem .75rem; border-radius: 99px; font-size: .75rem; font-weight: 600; white-space: nowrap;
+  background: color-mix(in srgb, var(--jm-gold) 18%, var(--jm-paper)); color: var(--jm-navy); border: 1px solid color-mix(in srgb, var(--jm-gold) 45%, transparent); }
+.jm-festive-chip i { width: .5rem; height: .5rem; border-radius: 50%; background: var(--jm-rose); animation: jm-pulse 1.8s ease-out infinite; }
+.jm-festive-picker label { position: relative; display: inline-flex; align-items: center; }
+.jm-festive-picker label svg { position: absolute; left: .75rem; color: var(--jm-gold); pointer-events: none; }
+.jm-festive-picker select { min-height: 2.75rem; padding: 0 .875rem 0 2.25rem; border-radius: 99px; border: 1px solid var(--jm-line); background: var(--jm-paper); color: var(--jm-ink); font-size: .8125rem; cursor: pointer; }
+@media (min-width: 64rem) { .jm-festive-chip { display: inline-flex; } }
+@media (max-width: 40rem) { .jm-festive-picker select { max-width: 5.5rem; padding-right: .25rem; } }
+
+/* Cards, buttons, welcome banner */
+.jm-card { border-radius: 14px; transition: box-shadow .3s ease, border-color .3s ease, transform .3s ease; }
+.jm-card:hover { border-color: color-mix(in srgb, var(--jm-gold) 55%, var(--jm-line)); box-shadow: 0 14px 30px -18px color-mix(in srgb, var(--jm-gold) 80%, transparent); }
+.jm-welcome { border-radius: 18px; background: linear-gradient(120deg, var(--jm-navy), var(--jm-slate), var(--jm-navy)); background-size: 220% 220%; animation: jm-aurora 16s ease-in-out infinite; }
+.jm-welcome::before { content: ""; position: absolute; z-index: -1; width: 22rem; height: 22rem; left: -6rem; bottom: -12rem; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--jm-gold) 40%, transparent), transparent 70%); animation: jm-drift 12s ease-in-out infinite; }
+.jm-festive-scene { opacity: .95; }
+.jm-button--primary { box-shadow: 0 6px 16px -8px var(--jm-gold); }
+.jm-button--primary::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(110deg, transparent 40%, rgba(255, 255, 255, .55) 50%, transparent 60%) 160% 0 / 250% 100% no-repeat; }
+.jm-button--primary:hover::after { animation: jm-shine .8s ease; }
+.jm-badge { border-radius: 99px; }
+.jm-santa-hero { background: linear-gradient(120deg, var(--jm-navy), var(--jm-slate)); border-radius: 18px; }
+.jm-santa-choice { transition: transform .25s ease, box-shadow .25s ease; }
+.jm-santa-choice:hover { transform: translateY(-4px) rotate(-.4deg); box-shadow: 0 18px 34px -16px rgba(17, 24, 39, .5); }
+.jm-santa-choice svg { animation: jm-bob 4s ease-in-out infinite; }
+.jm-santa-assign { background: linear-gradient(135deg, var(--jm-rose), var(--jm-navy)); animation: jm-glow 3.2s ease-in-out infinite; }
+
+/* Entrance: content rises into place, staggered */
+.jm-main > *, .jm-santa > * { animation: jm-rise .6s cubic-bezier(.2, .7, .2, 1) backwards; }
+.jm-main > :nth-child(2), .jm-santa > :nth-child(2) { animation-delay: .06s; }
+.jm-main > :nth-child(3), .jm-santa > :nth-child(3) { animation-delay: .12s; }
+.jm-main > :nth-child(4), .jm-santa > :nth-child(4) { animation-delay: .18s; }
+.jm-main > :nth-child(n+5), .jm-santa > :nth-child(n+5) { animation-delay: .24s; }
+
+@keyframes jm-rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes jm-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+@keyframes jm-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--jm-rose) 55%, transparent); } 80%, 100% { box-shadow: 0 0 0 .5rem transparent; } }
+@keyframes jm-bob { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-3px) rotate(3deg); } }
+@keyframes jm-edge { 0%, 100% { background-position: 0 0; } 50% { background-position: 0 100%; } }
+@keyframes jm-aurora { 0%, 100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+@keyframes jm-drift { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(5rem, -2rem); } }
+@keyframes jm-shine { to { background-position: -60% 0; } }
+@keyframes jm-glow { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 50% { box-shadow: 0 0 30px -4px var(--jm-gold); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .jm-shell, .jm-shell *, .jm-shell *::before, .jm-shell *::after { animation: none !important; transition: none !important; }
+  .jm-ambience { display: none; }
+}
+
+/* Banner art for the non-Christmas looks fills the banner and fades in from the left. */
+.jm-festive-scene { inset: 0; width: 100%; -webkit-mask-image: linear-gradient(90deg, transparent 20%, #000 65%); mask-image: linear-gradient(90deg, transparent 20%, #000 65%); }
+.jm-festive-line { display: inline-block; margin-bottom: .75rem; padding: .25rem .75rem; border-radius: 99px; font-size: .75rem; letter-spacing: .04em;
+  color: var(--jm-ivory); background: color-mix(in srgb, var(--jm-gold) 22%, transparent); border: 1px solid color-mix(in srgb, var(--jm-gold) 50%, transparent); }
+/* winter.css sizes every dashboard svg as an icon; the banner art needs its own size back. */
+.jm-shell .jm-festive-scene svg { width: auto; height: 92%; stroke-width: revert; }
+
+.jm-shell .jm-winter-scene svg.jm-banner-tree { position: absolute; right: clamp(2rem, 9vw, 8rem); bottom: 0; width: auto; height: 104%; stroke-width: revert; }
+@media (max-width: 720px) { .jm-shell .jm-winter-scene svg.jm-banner-tree { right: -1.5rem; height: 82%; opacity: .55; } }

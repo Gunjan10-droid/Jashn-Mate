@@ -33,7 +33,7 @@ function GoogleLogin() {
   }, [next, router]);
 
   return (
-    <section className="rounded-2xl border border-muted/25 bg-surface p-6 shadow-sm sm:p-8" aria-labelledby="signin-title">
+    <section className="jm-snowy rounded-2xl border border-muted/25 bg-surface p-6 shadow-sm sm:p-8" aria-labelledby="signin-title">
       <CalendarHeart aria-hidden="true" size={28} className="mb-4 text-primary" />
       <h1 id="signin-title" className="text-3xl font-semibold">Plan your next celebration</h1>
       <p className="mt-2 text-sm text-muted">Sign in to find your invitations, plans, and reminders in one place.</p>
@@ -71,7 +71,7 @@ export default function LoginPage() {
     <main className="mx-auto flex min-h-svh w-full max-w-lg flex-col justify-center gap-5 px-5 py-10 sm:px-8">
       <Link href="/" className="w-fit text-xl font-semibold">Jashn-Mate</Link>
       <Suspense fallback={<p role="status">Loading sign-in…</p>}><GoogleLogin /></Suspense>
-      {localDemoEnabled && <form onSubmit={submit} className="rounded-2xl bg-surface p-6">
+      {localDemoEnabled && <form onSubmit={submit} className="jm-snowy mt-4 rounded-2xl bg-surface p-6">
         <h1 className="text-2xl font-bold">{isSignup ? "Create your account" : "Sign in"}</h1>
         <p className="mt-1 text-sm text-muted">Demo login for now. Any valid email works.</p>
         {isSignup && (
@@ -86,7 +86,7 @@ export default function LoginPage() {
           <input className={input} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         <p className="mt-3 min-h-5 text-sm text-red-300" role="alert">{error}</p>
-        <button className="mt-2 w-full rounded-full bg-primary px-6 py-3 font-medium">
+        <button className="jm-snowy jm-snow-sm mt-2 w-full rounded-full bg-primary px-6 py-3 font-medium">
           {isSignup ? "Create account" : "Sign in"}
         </button>
         <p className="mt-4 text-sm text-muted">

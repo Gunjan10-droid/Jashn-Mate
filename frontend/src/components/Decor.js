@@ -1,3 +1,5 @@
+import ChristmasTree from "@/components/ChristmasTree";
+
 const rng = (seed) => { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; };
 const rd = (v) => Math.round(v * 10) / 10;
 
@@ -13,33 +15,7 @@ function Layer({ depth = 1, children }) {
 }
 
 function Tree() {
-  const r = rng(7);
-  const cols = ["#FFFFFF", "#FFD27A", "#7FB2FF", "#FF7A9A", "#8CFFC4"];
-  const dots = Array.from({ length: 460 }, () => {
-    const t = r();
-    const y = 50 + t * 430;
-    const hw = 8 + t * 150;
-    const x = 200 + (r() * 2 - 1) * hw;
-    return { x: rd(x), y: rd(y), rad: rd(0.8 + r() * 1.8), c: cols[Math.floor(r() * cols.length)], d: rd(r() * 3) };
-  });
-  return (
-    <svg viewBox="0 0 400 560" className="absolute bottom-0 right-[2%] h-[90%] w-auto opacity-60 md:opacity-100" aria-hidden="true">
-      <defs>
-        <radialGradient id="treeGlow"><stop offset="0%" stopColor="#2F5BFF" stopOpacity=".35" /><stop offset="100%" stopColor="#2F5BFF" stopOpacity="0" /></radialGradient>
-      </defs>
-      <circle cx="200" cy="300" r="260" fill="url(#treeGlow)" />
-      <path d="M50 380 C150 300 260 340 350 250" fill="none" stroke="#7FB2FF" strokeOpacity=".35" strokeWidth="10" strokeLinecap="round" style={{ filter: "blur(2px)" }} />
-      <path d="M60 300 C160 250 250 290 330 180" fill="none" stroke="#FF7A9A" strokeOpacity=".3" strokeWidth="8" strokeLinecap="round" style={{ filter: "blur(2px)" }} />
-      <path d="M80 440 C170 390 270 420 340 340" fill="none" stroke="#8CFFC4" strokeOpacity=".3" strokeWidth="8" strokeLinecap="round" style={{ filter: "blur(2px)" }} />
-      {dots.map((d, i) => (
-        <circle key={i} className="tw" cx={d.x} cy={d.y} r={d.rad} fill={d.c} style={{ animationDelay: `${d.d}s` }} />
-      ))}
-      <path d="M200 14 L205 30 L222 35 L205 40 L200 58 L195 40 L178 35 L195 30 Z" fill="#FFF3B0" />
-      {[120, 160, 195].map((rx, i) => (
-        <ellipse key={rx} cx="200" cy="505" rx={rx} ry={22 + i * 8} fill="none" stroke="#4C8DFF" strokeWidth="2.5" strokeDasharray="1 7" strokeLinecap="round" opacity=".85" />
-      ))}
-    </svg>
-  );
+  return <ChristmasTree className="absolute bottom-0 right-[-18%] h-[58%] w-auto opacity-30 md:right-[2%] md:h-[90%] md:opacity-100" />;
 }
 
 function Strands({ xs, lens, flip }) {

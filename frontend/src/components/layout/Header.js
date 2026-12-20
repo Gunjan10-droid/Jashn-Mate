@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { ArrowUpRight, Bell, LogOut, Menu, TreePine, UserRound } from "lucide-react";
 import { useWorkspaceQuery } from "@/hooks/useWorkspace";
 import Button from "@/components/ui/Button";
+import ThemePicker from "@/components/theme/ThemePicker";
+import Garland from "@/components/theme/Garland";
 import { dashboardHome, dashboardLinks, isDashboardRouteActive } from "@/lib/dashboard-navigation";
 
 function DashboardRouteTitle() {
@@ -22,6 +24,7 @@ export default function Header({ user, onMenu, onNotifications, onSignOut, modal
 
   return (
     <header className="jm-header">
+      <Garland />
       <div className="jm-header-inner">
         <div className="jm-header-title">
           <Button variant="icon" className="jm-menu-toggle" aria-label="Open navigation"
@@ -33,6 +36,7 @@ export default function Header({ user, onMenu, onNotifications, onSignOut, modal
           </Suspense>
         </div>
         <div className="jm-header-actions">
+          <ThemePicker />
           <Button href={dashboardLinks.festival.href} className="jm-header-plan">
             <TreePine aria-hidden="true" /> Plan a celebration <ArrowUpRight aria-hidden="true" />
           </Button>

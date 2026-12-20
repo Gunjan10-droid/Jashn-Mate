@@ -14,7 +14,7 @@ const details = {
   reminders: { label: "Reminders", icon: Bell, ready: true },
   assistant: { label: "AI Assistant", icon: MessageCircle, ready: true },
   settings: { label: "Settings", icon: Settings, ready: true },
-  santa: { label: "Secret Santa", icon: MessageCircle },
+  santa: { label: "Secret Santa", icon: MessageCircle, ready: true },
 };
 
 export const dashboardLinks = Object.fromEntries(

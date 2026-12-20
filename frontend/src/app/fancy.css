@@ -1,0 +1,195 @@
+/* Fancy layer, site-wide. FancyFx.js feeds the pointer variables:
+   --rx/--ry (tilt), --tx/--ty (spotlight position) on cards, --bx/--by (lean) on buttons. */
+
+/* ---------- Cards: 3D tilt, cursor spotlight, a glowing border that follows the cursor ---------- */
+.jm-card, .jm-fancy, .jm-santa-choice {
+  transform: perspective(1100px) rotateX(var(--ry, 0deg)) rotateY(var(--rx, 0deg));
+  transition: transform .45s cubic-bezier(.2, .8, .2, 1), box-shadow .3s ease, border-color .3s ease;
+}
+.jm-fancy { position: relative; }
+html .jm-card:hover, html .jm-santa-choice:hover {
+  background-image: radial-gradient(520px circle at var(--tx, 50%) var(--ty, 50%), color-mix(in srgb, var(--jm-gold) 10%, transparent), transparent 46%);
+}
+html .jm-fancy:hover {
+  background-image: radial-gradient(420px circle at var(--tx, 50%) var(--ty, 50%), color-mix(in srgb, var(--accent, #ffd36b) 22%, transparent), transparent 50%);
+}
+:is(.jm-card, .jm-fancy, .jm-santa-choice)::after {
+  content: ""; position: absolute; inset: -1px; z-index: 2; border-radius: inherit; padding: 1.5px; pointer-events: none;
+  background: radial-gradient(240px circle at var(--tx, 50%) var(--ty, 50%), var(--jm-gold, var(--accent, #ffd36b)), transparent 65%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0; transition: opacity .35s ease;
+}
+:is(.jm-card, .jm-fancy, .jm-santa-choice):hover::after { opacity: 1; }
+
+/* ---------- Buttons: lean toward the cursor, glow, press ring ---------- */
+.jm-button { translate: var(--bx, 0px) var(--by, 0px); transition: background-color .15s ease, border-color .15s ease, translate .3s cubic-bezier(.2, .8, .2, 1), box-shadow .3s ease; }
+.jm-magnet { translate: var(--bx, 0px) var(--by, 0px); transition: translate .3s cubic-bezier(.2, .8, .2, 1), box-shadow .3s ease, filter .3s ease; }
+.jm-button--primary:hover, .jm-glow-btn:hover { filter: brightness(1.06) saturate(1.1); }
+.jm-shell .jm-button--primary:hover { box-shadow: 0 10px 26px -8px var(--jm-gold), 0 0 0 4px color-mix(in srgb, var(--jm-gold) 22%, transparent); }
+.jm-glow-btn { box-shadow: 0 10px 28px -12px var(--accent); }
+.jm-glow-btn:hover { animation: jm-glow 1.6s ease-in-out infinite; }
+@keyframes jm-glow {
+  0%, 100% { box-shadow: 0 8px 26px -10px var(--accent), 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
+  50% { box-shadow: 0 12px 34px -8px var(--accent), 0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent); }
+}
+.jm-press-ring {
+  position: fixed; z-index: 70; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; pointer-events: none;
+  border: 2px solid rgba(255, 214, 120, .9); box-shadow: 0 0 14px rgba(255, 214, 120, .6);
+  animation: jm-ring .65s cubic-bezier(.2, .7, .3, 1) forwards;
+}
+html[data-festival="holi"] .jm-press-ring { border-color: #ff2e93; box-shadow: 0 0 14px #ff2e93; }
+html[data-festival="eid"] .jm-press-ring, html[data-festival="newyear"] .jm-press-ring { border-color: #f3e2a6; }
+@keyframes jm-ring { from { transform: scale(.4); opacity: 1; } to { transform: scale(4.4); opacity: 0; } }
+
+/* ---------- Dashboard ---------- */
+.jm-shell .jm-welcome h1 {
+  background: linear-gradient(105deg, #fff8e2 0%, #f1c86e 16%, #fffbea 28%, #c88d34 44%, #ffe39a 56%, #ffffff 64%, #e2ac4f 80%, #fff8e2 100%);
+  background-size: 240% 100%; background-position: calc(var(--px, .5) * 100%) 50%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  transition: background-position .7s cubic-bezier(.2, .8, .2, 1); filter: drop-shadow(0 2px 0 rgba(110, 64, 8, .45)) drop-shadow(0 8px 26px rgba(255, 196, 102, .22));
+}
+@keyframes jm-sheen { 0%, 25% { background-position: 100% 0; } 70%, 100% { background-position: 0 0; } }
+
+.jm-shell .jm-header {
+  background-image: linear-gradient(90deg, var(--jm-bulb-a), var(--jm-bulb-b), var(--jm-bulb-c), var(--jm-bulb-d), var(--jm-bulb-a));
+  background-size: 200% 2px; background-repeat: repeat-x; background-position: 0 100%; animation: jm-flow 10s linear infinite;
+}
+@keyframes jm-flow { to { background-position: 200% 100%; } }
+
+.jm-shell .jm-nav-item:hover svg { animation: jm-wiggle .6s ease; }
+@keyframes jm-wiggle { 25% { transform: rotate(-14deg) scale(1.12); } 55% { transform: rotate(10deg) scale(1.12); } 80% { transform: rotate(-4deg); } }
+html .jm-shell .jm-nav-item.is-active {
+  background-image: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, .1) 50%, transparent 70%);
+  background-size: 250% 100%; animation: jm-sweep 4.5s linear infinite;
+}
+@keyframes jm-sweep { from { background-position: 150% 0; } to { background-position: -150% 0; } }
+
+/* ---------- Landing ---------- */
+.jm-hero-title { text-shadow: 0 0 46px color-mix(in srgb, var(--accent) 45%, transparent); }
+.jm-hero-title .jm-word { display: inline-block; animation: jm-word 1s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes jm-word { from { opacity: 0; transform: translateY(.55em) rotate(5deg); filter: blur(10px); } }
+@keyframes jm-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); } 100% { box-shadow: 0 0 0 16px transparent; } }
+
+/* ---------- Christmas tree ---------- */
+.jm-tree-rays { animation: jm-spin-rays 28s linear infinite; transform-box: fill-box; transform-origin: center; }
+.jm-tree-halo { animation: jm-halo 4.5s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes jm-spin-rays { to { transform: rotate(360deg); } }
+@keyframes jm-halo { 0%, 100% { opacity: .85; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .jm-card, .jm-fancy, .jm-santa-choice { transform: none; }
+  .jm-glow-btn:hover, .jm-shell .jm-header, .jm-hero-title .jm-word, .jm-tag:hover,
+  .jm-tree-rays, .jm-tree-halo, html .jm-shell .jm-nav-item.is-active { animation: none; }
+  .jm-press-ring { display: none; }
+}
+
+/* ---------- Tree-lighting: the one orchestrated moment. Boughs unfold bottom-up, ornaments drop on,
+   the lights flicker on, the star ignites. ---------- */
+.jm-tree-tier { animation: jm-tier .9s cubic-bezier(.2, .9, .25, 1.12) both; transform-box: fill-box; transform-origin: 50% 0; }
+@keyframes jm-tier { from { opacity: 0; transform: scale(.55, .2); } }
+.jm-tree-gifts { animation: jm-gifts .7s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes jm-gifts { from { opacity: 0; transform: translateY(18px); } }
+.jm-tree-orns { animation: jm-orns .8s 1.05s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes jm-orns { from { opacity: 0; transform: translateY(-16px); } }
+.jm-tree-lights { animation: jm-lights-on 1.1s 1.45s linear both; }
+@keyframes jm-lights-on { 0% { opacity: 0; } 22% { opacity: .9; } 32% { opacity: .1; } 50% { opacity: 1; } 62% { opacity: .35; } 100% { opacity: 1; } }
+.jm-tree-ignite { animation: jm-ignite 1.1s 2.15s cubic-bezier(.2, 1.5, .3, 1) both; transform-box: fill-box; transform-origin: center; }
+@keyframes jm-ignite { from { opacity: 0; transform: scale(0) rotate(-140deg); } }
+@media (prefers-reduced-motion: reduce) { .jm-tree-tier, .jm-tree-gifts, .jm-tree-orns, .jm-tree-lights, .jm-tree-ignite { animation: none; } }
+
+/* ---------- Landing typography ---------- */
+.jm-display { font-family: var(--font-display), Georgia, serif; font-weight: 600; letter-spacing: -.022em; font-optical-sizing: auto; }
+.jm-hero-title { font-size: clamp(2.9rem, 7.2vw, 5.75rem); line-height: .98; letter-spacing: -.035em; max-width: 11ch; }
+
+/* ---------- Features as gift tags hanging from twine; a tag swings when you touch it ---------- */
+.jm-tags { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: 1.75rem 1.5rem; margin: 2.25rem 0 0; padding: 0; list-style: none; }
+.jm-tags::before { content: ""; position: absolute; left: -1rem; right: -1rem; top: -.25rem; border-top: 2px dashed rgba(236, 222, 196, .55); }
+.jm-tag {
+  position: relative; margin-top: var(--drop); transform: rotate(var(--tilt)); transform-origin: 50% calc(-1 * var(--drop));
+  filter: drop-shadow(0 14px 18px rgba(0, 0, 0, .35));
+}
+.jm-tag-card {
+  position: relative; padding: 2.4rem 1.35rem 1.35rem; color: #1c2433; border-radius: 4px;
+  background: linear-gradient(160deg, #fbfcfe, color-mix(in srgb, var(--accent) 9%, #eef3f9));
+  clip-path: polygon(22% 0, 78% 0, 100% 11%, 100% 100%, 0 100%, 0 11%);
+}
+.jm-tag::before { content: ""; position: absolute; left: 50%; top: calc(-1 * var(--drop) - .25rem); width: 1.5px; height: calc(var(--drop) + 1.1rem); background: rgba(236, 222, 196, .7); }
+.jm-tag-hole { position: absolute; left: 50%; top: .85rem; width: .7rem; height: .7rem; margin-left: -.35rem; border-radius: 50%; background: #0b1530; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, #fff); }
+.jm-tag-icon { width: 1.6rem; height: 1.6rem; color: var(--accent); margin-bottom: .7rem; }
+.jm-tag h3 { margin: 0 0 .35rem; font-family: var(--font-display), Georgia, serif; font-size: 1.3rem; font-weight: 600; line-height: 1.15; letter-spacing: -.01em; }
+.jm-tag p { margin: 0; font-size: .93rem; line-height: 1.5; color: #4a5568; }
+.jm-tag:hover { animation: jm-tag-swing 1.4s cubic-bezier(.3, .6, .3, 1); }
+@keyframes jm-tag-swing { 0% { transform: rotate(var(--tilt)); } 18% { transform: rotate(calc(var(--tilt) + 7deg)); } 40% { transform: rotate(calc(var(--tilt) - 5deg)); } 62% { transform: rotate(calc(var(--tilt) + 2.5deg)); } 82% { transform: rotate(calc(var(--tilt) - 1deg)); } 100% { transform: rotate(var(--tilt)); } }
+
+/* ---------- How it works: a real sequence, so it keeps its numbers ---------- */
+.jm-steps { display: grid; gap: 2rem; list-style: none; }
+@media (min-width: 48rem) { .jm-steps { grid-template-columns: repeat(3, 1fr); } }
+.jm-step { position: relative; padding-top: 4.4rem; }
+.jm-step-num { position: absolute; top: 0; left: 0; font-family: var(--font-display), Georgia, serif; font-size: 3.6rem; font-weight: 500; line-height: 1; color: var(--accent); }
+.jm-step-num::after { content: ""; position: absolute; left: 3.2rem; right: -20rem; top: 50%; border-top: 2px dotted color-mix(in srgb, var(--accent) 45%, transparent); }
+.jm-step:last-child .jm-step-num::after { display: none; }
+@media (max-width: 47.99rem) { .jm-step-num::after { display: none; } }
+.jm-steps { overflow: hidden; }
+.jm-step h3 { margin: 0 0 .35rem; font-family: var(--font-display), Georgia, serif; font-size: 1.35rem; font-weight: 600; }
+.jm-step p { margin: 0; max-width: 34ch; color: rgba(255, 255, 255, .78); line-height: 1.55; }
+
+/* Visible keyboard focus everywhere on the landing */
+.jm-tag:focus-within, .jm-magnet:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+/* ---------- Gold foil headline: catches the light as the cursor moves, like a printed invitation ---------- */
+.jm-foil {
+  background: linear-gradient(105deg, #fff8e2 0%, #f1c86e 14%, #fffbea 26%, #c88d34 42%, #ffe39a 54%, #ffffff 62%, #e2ac4f 78%, #fff8e2 100%);
+  background-size: 320% 100%; background-position: calc(var(--px, .5) * 70% + var(--wi, 0) * 8%) 50%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  transition: background-position .8s cubic-bezier(.2, .8, .2, 1);
+  filter: drop-shadow(0 2px 0 rgba(110, 64, 8, .5)) drop-shadow(0 10px 30px rgba(255, 196, 102, .25));
+  padding-bottom: .08em;
+}
+.jm-hero-title { text-shadow: none; }
+
+/* ---------- Soft out-of-focus lights behind the hero, shifting with the cursor ---------- */
+.jm-bokeh { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+.jm-bokeh span {
+  position: absolute; border-radius: 50%; opacity: .5; mix-blend-mode: screen;
+  background: radial-gradient(circle, color-mix(in srgb, var(--c) 60%, transparent) 0, color-mix(in srgb, var(--c) 24%, transparent) 46%, transparent 70%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 18%, transparent);
+  translate: calc((var(--px, .5) - .5) * -70px * var(--z)) calc((var(--py, .5) - .5) * -46px * var(--z));
+  transition: translate 1.4s cubic-bezier(.2, .8, .2, 1); animation: jm-bokeh-float ease-in-out infinite;
+}
+@keyframes jm-bokeh-float { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-24px) scale(1.07); } }
+
+/* ---------- Frosted floating nav + styled theme picker ---------- */
+.jm-nav { padding: .6rem .7rem .6rem 1.4rem; margin-inline: max(1rem, calc((100% - 64rem) / 2)); border-radius: 999px;
+  background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .12); }
+.jm-select { appearance: none; -webkit-appearance: none; border-radius: 999px; padding: .55rem 2.4rem .55rem 1.1rem; color: #fff; cursor: pointer;
+  background: rgba(0, 0, 0, .28) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 1rem center;
+  border: 1px solid rgba(255, 255, 255, .25); transition: border-color .2s ease, background-color .2s ease; }
+.jm-select:hover { border-color: var(--accent); }
+.jm-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.jm-select option { color: #111827; }
+
+/* ---------- Countdown ---------- */
+.jm-countdown { display: inline-flex; align-items: flex-end; flex-wrap: wrap; gap: .45rem; margin: 0 0 1.4rem; }
+.jm-countdown--today { padding: .4rem 1rem; border-radius: 999px; background: rgba(255, 255, 255, .1); }
+.jm-cd-unit { display: grid; justify-items: center; min-width: 3.4rem; padding: .45rem .5rem .35rem; border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .13), rgba(255, 255, 255, .04)); border: 1px solid rgba(255, 255, 255, .16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .15); backdrop-filter: blur(8px); overflow: hidden; }
+.jm-cd-num { font-family: var(--font-display), Georgia, serif; font-size: 1.55rem; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; animation: jm-cd-flip .45s cubic-bezier(.2, .8, .2, 1); }
+.jm-cd-label { margin-top: .2rem; font-size: .7rem; color: rgba(255, 255, 255, .7); }
+.jm-cd-to { align-self: center; margin-left: .35rem; font-size: .95rem; color: rgba(255, 255, 255, .85); }
+@keyframes jm-cd-flip { from { opacity: 0; transform: translateY(-60%) rotateX(70deg); } }
+
+/* ---------- Gift tags: paper grain and a twine loop through the hole ---------- */
+.jm-tag-card { background-image:
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .3  0 0 0 0 .25  0 0 0 0 .2  0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E"),
+  linear-gradient(160deg, #fbfcfe, color-mix(in srgb, var(--accent) 9%, #eef3f9)); }
+.jm-tag-knot { position: absolute; left: 50%; top: .3rem; width: 2.6rem; margin-left: -1.3rem; fill: none; stroke: #d9c39a; stroke-width: 1.6; stroke-linecap: round; overflow: visible; }
+
+@media (prefers-reduced-motion: reduce) {
+  .jm-bokeh span, .jm-cd-num { animation: none; }
+  .jm-foil, .jm-bokeh span, .jm-shell .jm-welcome h1 { transition: none; }
+}
+
+/* The festival scenes carry their own depth, so the bokeh steps back everywhere but Christmas. */
+html:not([data-festival="christmas"]) .jm-bokeh span { opacity: .2; box-shadow: none; }

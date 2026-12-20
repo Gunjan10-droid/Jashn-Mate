@@ -43,6 +43,9 @@ app.add_middleware(
 async def cognito_auth_middleware(request: Request, call_next):
     """Optional Amazon Cognito protection for all /agent routes."""
     path = request.url.path
+    # Browser CORS preflights never carry credentials; let CORSMiddleware answer them.
+    if request.method == "OPTIONS" and request.headers.get("access-control-request-method"):
+        return await call_next(request)
     if path.startswith("/agent"):
         if settings.cognito_enabled:
             if path.startswith("/agent/aws/"):
