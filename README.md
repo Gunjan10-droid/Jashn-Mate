@@ -4,10 +4,9 @@
  
 Jashn-Mate is a web app for people with a crowded celebration calendar: weddings with several ceremonies, festival visits, parties and office gift exchanges. It turns invitations into structured events, then helps with the work around each one: the gift, the journey, the reminders and the plan.
  
-Built for **Winter Hacks** (WeMakeDevs x AWS Builder Center, Dec 17-20, 2026) by team **WinForDev**.
+Built for **Winter Hacks** (WeMakeDevs x AWS Builder Center) by team **WinForDev**.
  
-- Demo video: [add YouTube link]
-- Live app: [add link, or remove this line]
+- Demo video: 
  
 ## Who it is for
  
@@ -47,7 +46,6 @@ Built for **Winter Hacks** (WeMakeDevs x AWS Builder Center, Dec 17-20, 2026) by
 | Amazon DynamoDB | Events and workspace tables with streams; a separate agent state table |
 | Amazon S3 | Private upload staging for invitations; agent artifacts |
 | AWS Step Functions | Invitation-extraction workflow |
-| Amazon Textract, Transcribe | Reading text from images and PDFs; transcribing voice notes |
 | AWS Secrets Manager | Stores the Groq API key used by the AI calls |
 | Amazon Location Service | Address search, routes and map tiles |
 | EventBridge Scheduler, SES | Due-reminder checks and optional reminder emails |
@@ -57,7 +55,7 @@ Built for **Winter Hacks** (WeMakeDevs x AWS Builder Center, Dec 17-20, 2026) by
 ## Tech stack
  
 - **Frontend:** Next.js 16 (App Router), React 19, Tailwind CSS 4, TanStack Query, React Hook Form and Zod, FullCalendar, MapLibre GL, iron-session, Motion. Festival scenes are hand-built with SVG, canvas and CSS.
-- **Workspace backend:** Node.js 22 on arm64 Lambda, AWS SDK v3, Zod, Groq for AI (extraction, planning and the assistant), `node:test`.
+- **Workspace backend:** Node.js 22 on arm64 Lambda, AWS SDK v3, Zod, Groq for AI, `node:test`.
 - **Python agent:** FastAPI, Pydantic, boto3, pypdf, python-docx, pytest.
 - **Infrastructure and delivery:** AWS SAM and CloudFormation, GitHub Actions, ESLint, Playwright.
  
