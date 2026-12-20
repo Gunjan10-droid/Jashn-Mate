@@ -3,14 +3,18 @@
 import { Suspense } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { PanelLeftClose, PanelLeftOpen, Snowflake } from "lucide-react";
+import { Flame, Flower2, Moon, PanelLeftClose, PanelLeftOpen, PartyPopper, Snowflake, Sparkles, Wind, Palette, Flag } from "lucide-react";
+import { useFestiveTheme } from "@/components/theme/FestiveTheme";
+
+const brandIcons = { christmas: Snowflake, newyear: PartyPopper, kite: Wind, republic: Flag, holi: Palette, diwali: Flame, eid: Moon, navratri: Flower2 };
 import Button from "@/components/ui/Button";
 import { dashboardHome, dashboardLinks, isDashboardRouteActive } from "@/lib/dashboard-navigation";
 
 export function DashboardBrand({ onNavigate }) {
+  const Icon = brandIcons[useFestiveTheme()?.id] ?? Sparkles;
   return (
     <Link className="jm-brand" href="/dashboard" aria-label="Jashn-Mate dashboard" onNavigate={onNavigate}>
-      <span className="jm-brand-icon"><Snowflake aria-hidden="true" /></span>
+      <span className="jm-brand-icon"><Icon aria-hidden="true" /></span>
       <span className="jm-brand-name">Jashn<span>-</span>Mate</span>
     </Link>
   );

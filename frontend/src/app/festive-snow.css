@@ -1,0 +1,111 @@
+/* Site-wide festive layer: themed backdrop, the ambient canvas, and the trim that sits on flat surfaces.
+   Christmas trim is snow that builds up; other festivals get garlands, bunting, lamps and more. */
+
+.jm-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; animation: jm-bk-in 1s ease both; }
+.jm-backdrop-scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@keyframes jm-bk-in { from { opacity: 0; } }
+/* Behind the light dashboard the Christmas forest fades up into mist so it never fights the cards. */
+html[data-festival="christmas"] .jm-backdrop[data-tone="light"] .jm-backdrop-scene {
+  -webkit-mask-image: linear-gradient(180deg, transparent 38%, #000 82%); mask-image: linear-gradient(180deg, transparent 38%, #000 82%);
+}
+.jm-backdrop-scene .jm-bk-pop { animation: jm-bk-pop 5.5s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+.jm-backdrop-scene .jm-bk-drift { animation: jm-bk-drift var(--d, 70s) linear infinite; animation-delay: var(--dl, 0s); }
+.jm-backdrop-scene .jm-bk-rise { animation: jm-bk-rise var(--d, 12s) ease-in infinite; animation-delay: var(--dl, 0s); }
+.jm-backdrop-scene .jm-bk-sway { animation: jm-bk-sway 2.6s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+.jm-backdrop-scene .jm-bk-wave { animation: jm-bk-wave 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: 0 50%; }
+.jm-backdrop-scene .jm-bk-flap { animation: jm-bk-flap .9s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+.jm-backdrop-scene .jm-bk-dash { stroke-dasharray: 12 16; animation: jm-bk-dash 1.2s linear infinite; }
+.jm-backdrop-scene .jm-bk-clink-l, .jm-backdrop-scene .jm-bk-clink-r { transform-box: fill-box; transform-origin: 50% 100%; animation: jm-clink-l 3.4s ease-in-out infinite; }
+.jm-backdrop-scene .jm-bk-clink-r { animation-name: jm-clink-r; }
+.jm-backdrop-scene .jm-bk-fizz { animation: jm-fizz 2s ease-in infinite; }
+.jm-backdrop-scene .jm-bk-fount { transform-box: fill-box; transform-origin: 50% 100%; animation: jm-fount .5s ease-in-out infinite alternate; }
+.jm-backdrop-scene .jm-bk-hang { transform-box: fill-box; transform-origin: 50% 0; animation: jm-hang-bk 4.4s ease-in-out infinite; }
+@keyframes jm-clink-l { 0%, 60%, 100% { transform: rotate(-16deg); } 74% { transform: rotate(-3deg); } 80% { transform: rotate(-7deg); } }
+@keyframes jm-clink-r { 0%, 60%, 100% { transform: rotate(16deg); } 74% { transform: rotate(3deg); } 80% { transform: rotate(7deg); } }
+@keyframes jm-fizz { from { transform: translateY(0); opacity: .9; } to { transform: translateY(-34px); opacity: 0; } }
+@keyframes jm-fount { from { transform: scale(.92, .85); opacity: .75; } to { transform: scale(1.05, 1.08); opacity: 1; } }
+@keyframes jm-hang-bk { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+@keyframes jm-bk-pop { 0% { transform: scale(.12); opacity: 0; } 10% { opacity: 1; } 62% { transform: scale(1); opacity: 1; } 100% { transform: scale(1.18); opacity: 0; } }
+@keyframes jm-bk-drift { from { transform: translateX(-340px); } to { transform: translateX(1800px); } }
+@keyframes jm-bk-rise { 0% { transform: translateY(0); opacity: 0; } 8% { opacity: 1; } 88% { opacity: .85; } 100% { transform: translateY(-860px); opacity: 0; } }
+@keyframes jm-bk-sway { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
+@keyframes jm-bk-wave { 0%, 100% { transform: skewY(-5deg) scaleX(.97); } 50% { transform: skewY(5deg) scaleX(1); } }
+@keyframes jm-bk-flap { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(-.6); } }
+@keyframes jm-bk-dash { to { stroke-dashoffset: -28; } }
+.jm-backdrop-scene .jm-bk-twk { animation: jm-bk-twk 3.2s ease-in-out infinite; }
+.jm-backdrop-scene .jm-bk-float { animation: jm-bk-float 7s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.jm-backdrop-scene .jm-bk-spin { animation: jm-bk-spin 140s linear infinite; transform-box: fill-box; transform-origin: center; }
+.jm-backdrop-scene .jm-bk-flick { animation: jm-bk-flick 1.5s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+@keyframes jm-bk-twk { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+@keyframes jm-bk-float { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-14px) rotate(2deg); } }
+@keyframes jm-bk-spin { to { transform: rotate(360deg); } }
+@keyframes jm-bk-flick { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .65; transform: scale(.92, 1.06); } }
+
+.jm-ambience { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+.jm-ambience--front { z-index: 40; }
+
+.jm-snow-hint {
+  position: fixed; left: 50%; bottom: 76px; z-index: 41; max-width: min(92vw, 30rem); margin: 0; padding: .5rem 1rem;
+  transform: translateX(-50%); pointer-events: none; text-align: center; font-size: .8125rem; line-height: 1.35;
+  color: #f6fbff; background: rgba(18, 38, 58, .88); border: 1px solid rgba(255, 255, 255, .25); border-radius: 99px;
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, .5); animation: jm-hint 14s ease forwards;
+}
+@keyframes jm-hint { 0%, 6% { opacity: 0; transform: translate(-50%, 8px); } 12%, 88% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, 4px); visibility: hidden; } }
+
+/* Surface trim. The tile (--jm-cap) comes from lib/festive-caps.js and changes with the festival. */
+html[data-festival] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary) { position: relative; }
+
+html[data-festival] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary)::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: calc(100% - 2px); height: var(--jm-cap-h, 12px); z-index: 3; pointer-events: none;
+  background: var(--jm-cap) repeat-x 0 100% / var(--jm-cap-w, 64px) 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--cap-fade, 12px), #000 calc(100% - var(--cap-fade, 12px)), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 var(--cap-fade, 12px), #000 calc(100% - var(--cap-fade, 12px)), transparent);
+  filter: drop-shadow(0 1px 1.5px rgba(40, 60, 90, .28));
+  animation: jm-cap-in 1.1s ease both;
+}
+/* Pill buttons are rounded, so their trim starts inside the curve. */
+html[data-festival] :is(.jm-button--primary, .jm-button--secondary, .jm-snow-sm)::before { left: 12px; right: 12px; --cap-fade: 8px; }
+html[data-festival] :is(.jm-nav-item.is-active)::before { left: 6px; right: 6px; }
+@keyframes jm-cap-in { from { opacity: 0; transform: translateY(5px); } }
+
+/* Christmas: the snow starts thin and thickens over a minute. Hover brushes it off, then it builds again. */
+html[data-cap="grow"] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary)::before {
+  height: 0; animation: jm-snow-build 40s cubic-bezier(.2, .7, .3, 1) forwards;
+}
+html[data-cap="grow"] :is(.jm-button--primary, .jm-button--secondary, .jm-snow-sm)::before { --snow-max: 10px; }
+html[data-cap="grow"] :is(.jm-card, .jm-santa-choice, .jm-snowy:not(.jm-snow-sm))::before { --snow-max: 15px; }
+html[data-cap="grow"] .jm-nav-item.is-active::before { --snow-max: 10px; }
+html[data-cap="grow"] :is(.jm-card, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary):nth-child(2n)::before { animation-delay: 5s; }
+html[data-cap="grow"] :is(.jm-card, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary):nth-child(3n)::before { animation-delay: 12s; animation-duration: 80s; }
+html[data-cap="grow"] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary):hover::before { animation: none; height: 0; transition: height .35s ease; }
+@keyframes jm-snow-build { 0% { height: 0; } 6% { height: 2px; } 100% { height: var(--snow-max, 11px); } }
+
+/* Hanging trims sway gently; lamps flicker. */
+html[data-cap="sway"] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary)::before { transform-origin: 50% 100%; animation: jm-cap-in 1.1s ease both, jm-cap-sway 6s ease-in-out 1.1s infinite; }
+html[data-cap="flick"] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary)::before { animation: jm-cap-in 1.1s ease both, jm-cap-flick 2.2s ease-in-out 1.1s infinite; }
+@keyframes jm-cap-sway { 0%, 100% { transform: skewX(-1.5deg); } 50% { transform: skewX(1.5deg); } }
+@keyframes jm-cap-flick { 0%, 100% { opacity: 1; } 50% { opacity: .78; } }
+html[data-festival]:not([data-cap="grow"]) :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary):nth-child(2n)::before { animation-delay: .15s, 1.4s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .jm-ambience, .jm-snow-hint { display: none; }
+  .jm-backdrop, .jm-backdrop-scene * { animation: none !important; }
+  html[data-festival] :is(.jm-card, .jm-nav-item.is-active, .jm-santa-choice, .jm-snowy, .jm-button--primary, .jm-button--secondary)::before { animation: none !important; height: var(--snow-max, var(--jm-cap-h, 10px)); }
+}
+
+/* Christmas tree: bulbs twinkle, baubles swing, the star pulses. */
+.jm-tree-bulb { animation: jm-tree-tw 2.4s ease-in-out infinite; }
+.jm-tree-ball { animation: jm-tree-sw 4.2s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 0; }
+.jm-tree-star { animation: jm-tree-star 3.2s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 50%; }
+@keyframes jm-tree-tw { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+@keyframes jm-tree-sw { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+@keyframes jm-tree-star { 0%, 100% { transform: scale(1); filter: brightness(1); } 50% { transform: scale(1.12); filter: brightness(1.25); } }
+@media (prefers-reduced-motion: reduce) { .jm-tree-bulb, .jm-tree-ball, .jm-tree-star { animation: none; } }
+
+/* Snow that has been rolled away is gone for a few seconds, then starts building again. */
+html[data-festival] [data-snow-taken]::before { animation: none !important; height: 0 !important; }
+
+/* Dangling fairy lights (dashboard header and landing page): each bulb swings from its cord. */
+.jm-bulb-hang { animation: jm-hang 4.6s ease-in-out infinite; animation-delay: calc(var(--i) * -0.37s); transform-box: fill-box; transform-origin: 50% 0; }
+@keyframes jm-hang { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
+@media (prefers-reduced-motion: reduce) { .jm-bulb-hang { animation: none; } }

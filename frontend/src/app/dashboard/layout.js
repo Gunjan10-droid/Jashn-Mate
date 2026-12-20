@@ -1,6 +1,7 @@
 import DashboardSession from "@/components/layout/DashboardSession";
 import DashboardShell from "@/components/layout/DashboardShell";
 import "./winter.css";
+import "./festive.css";
 
 export const metadata = {
   title: { default: "Dashboard | Jashn-Mate", template: "%s | Jashn-Mate" },
