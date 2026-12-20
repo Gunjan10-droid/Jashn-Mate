@@ -287,13 +287,14 @@ export function createWinter(W, H) {
   /* ---- interaction ---- */
   const now = () => performance.now();
 
-  /** Returns true when the press was used by the scene (so the page should not also react). */
+  /** Returns true when the press was used by the scene (so the page should not also react),
+      or "burst" when it only popped a passing flake or candy, which must not swallow a click on a control. */
   function down(x, y, { blocked, ledge }) {
     for (const b of [...balls].reverse()) if (Math.hypot(x - b.x, y - b.y) < b.r + 4) { burstBall(b); return true; }
     for (const p of [...parts].reverse()) {
       if (p.kind === "dot") continue;
       const reach = p.kind === "flake" ? p.s + 8 : p.kind === "cane" ? p.s * 0.75 + 8 : p.s + 6;
-      if (Math.hypot(x - p.x, y - p.y) < reach) { glitter(p.x, p.y); spawn(p, true); return true; }
+      if (Math.hypot(x - p.x, y - p.y) < reach) { glitter(p.x, p.y); spawn(p, true); return "burst"; }
     }
     const man = decor.find((d) => d.kind === "snowman");
     if (man && Math.abs(x - man.x) < 26 * man.s && y > H - 110 * man.s && y < H) { man.hop = 1; glitter(man.x, H - 90 * man.s); return true; }

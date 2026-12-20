@@ -354,6 +354,58 @@ Resources:
                 Action: [dynamodb:GetItem, dynamodb:PutItem]
                 Resource: !GetAtt WorkspaceTable.Arn
 
+  SantaFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: santa/handler.handler
+      Role: !GetAtt SantaFunctionRole.Arn
+      Events:
+        ListSanta:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /santa, Method: GET}
+        CreateSanta:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /santa, Method: POST}
+        GetSanta:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/santa/{santaId}', Method: GET}
+        ActOnSanta:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/santa/{santaId}', Method: PATCH}
+        DeleteSanta:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/santa/{santaId}', Method: DELETE}
+        PreviewSantaCode:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/santa/codes/{code}', Method: GET}
+        JoinSanta:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/santa/codes/{code}/join', Method: POST}
+
+  SantaFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-SantaFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: WorkspaceSecretSanta
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: !GetAtt WorkspaceTable.Arn
+
   EventsFunction:
     Type: AWS::Serverless::Function
     Properties:

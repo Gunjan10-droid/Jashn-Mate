@@ -4,6 +4,10 @@ import { festivalsForYear, verifiedYears } from "../../../backend/shared/calenda
 import { summarizeEvents } from "../../../backend/shared/dashboard.mjs";
 import { byAttendance, departureInstant, distanceMetres, eventInstant, isArrival } from "../../../backend/shared/travel.mjs";
 import { defaultReminder, reminderDue, reminderMessage, scheduled } from "../../../backend/shared/reminder-rules.mjs";
+import {
+  actionSchema, applyAction, codePattern, createExchange, createSchema, join as joinSanta, joinSchema, newCode, parse as parseSanta,
+  previewOf, roleOf, SantaError, summaryFor, viewFor,
+} from "../../../backend/shared/santa.mjs";
 
 const fail = (status, message) => { throw new ApiError(status === 404 ? "request" : "validation", message, { status }); };
 const empty = () => ({ events: [], plans: [], gifts: [], reminders: [], notices: [], activity: [], arrivals: [], preferences: null, assistant: [] });
@@ -291,11 +295,74 @@ async function assistantTurn(owner, workspace, body, signal) {
   };
 }
 
+/* Local demo: Secret Santa exchanges are shared by every demo account in this browser, so you can play
+   organiser and participants by signing in with different emails. The rules come from backend/shared/santa.mjs. */
+const santaKey = "jashn-mate-local-santa";
+
+function santaRoute(store, owner, method, parts, body) {
+  const today = isoNow().slice(0, 10);
+  const exchange = (id) => store.exchanges[id] ?? fail(404, "This Secret Santa was not found.");
+  const byCode = (code) => exchange(codePattern.test(String(code).toUpperCase()) && store.codes[String(code).toUpperCase()]
+    || fail(404, "No Secret Santa matches that code."));
+  const remember = (id) => { store.members[owner] = [...new Set([...(store.members[owner] ?? []), id])]; };
+  const [, second, third, fourth] = parts;
+  if (!second) {
+    if (method === "GET") {
+      return (store.members[owner] ?? []).map((id) => store.exchanges[id]).filter(Boolean).map((doc) => summaryFor(doc, owner))
+        .filter((summary) => summary.role.organiser || summary.role.participantId);
+    }
+    let code = newCode();
+    while (store.codes[code]) code = newCode();
+    const doc = createExchange(parseSanta(createSchema, body), { ownerId: owner, id: crypto.randomUUID(), code, now: isoNow() });
+    store.exchanges[doc.id] = doc; store.codes[code] = doc.id; remember(doc.id);
+    return viewFor(doc, owner);
+  }
+  if (second === "codes") {
+    const doc = byCode(third);
+    if (method === "GET" && !fourth) return previewOf(doc, owner, today);
+    if (method === "POST" && fourth === "join") {
+      const participantId = joinSanta(doc, owner, parseSanta(joinSchema, body), today);
+      remember(doc.id);
+      return { id: doc.id, participantId };
+    }
+    return fail(404, "This local operation is unavailable.");
+  }
+  const doc = exchange(second);
+  if (method === "GET") return viewFor(doc, owner);
+  if (method === "PATCH") {
+    applyAction(doc, owner, parseSanta(actionSchema, body), isoNow());
+    return viewFor(doc, owner);
+  }
+  if (method === "DELETE") {
+    if (!roleOf(doc, owner).organiser) fail(403, "Only the organiser can delete this event.");
+    delete store.exchanges[doc.id]; delete store.codes[doc.code];
+    return { deleted: true };
+  }
+  return fail(404, "This local operation is unavailable.");
+}
+
+function localSantaRequest(owner, path, { method = "GET", body } = {}) {
+  const parts = new URL(path, "https://local.invalid").pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const run = () => {
+    const store = { exchanges: {}, codes: {}, members: {}, ...JSON.parse(localStorage.getItem(santaKey) ?? "{}") };
+    try {
+      const result = santaRoute(store, owner, method, parts, body);
+      if (method !== "GET") localStorage.setItem(santaKey, JSON.stringify(store));
+      return result;
+    } catch (error) {
+      if (error instanceof SantaError) fail(error.status, error.message);
+      throw error;
+    }
+  };
+  return globalThis.navigator?.locks ? navigator.locks.request(santaKey, run) : run();
+}
+
 export async function localWorkspaceRequest(owner, path, options = {}) {
   if (process.env.NODE_ENV !== "development" || process.env.NEXT_PUBLIC_LOCAL_WORKSPACE !== "true" || !owner) {
     fail(403, "The local workspace is unavailable.");
   }
   const key = "jashn-mate-local-workspace:" + owner;
+  if (/^\/*santa(?:\/|$|\?)/.test(path)) return localSantaRequest(owner, path, options);
   if (path.replace(/^\/+/, "").startsWith("assistant/turns")) {
     if (options.method !== "POST") fail(404, "This local operation is unavailable.");
     const read = () => ({ ...empty(), ...JSON.parse(localStorage.getItem(key) ?? "{}") });

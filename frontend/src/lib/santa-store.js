@@ -1,55 +1,13 @@
-"use client";
-
-import { useCallback, useSyncExternalStore } from "react";
-
-const KEY = "jm-secret-santa-v1";
-const listeners = new Set();
-let cache = null;
-let raw = null;
-
-function read() {
-  try {
-    const text = window.localStorage.getItem(KEY) || "[]";
-    if (text !== raw) { raw = text; cache = JSON.parse(text); }
-  } catch { cache = cache ?? []; }
-  return cache;
-}
-
-function write(events) {
-  try { window.localStorage.setItem(KEY, JSON.stringify(events)); } catch { /* storage unavailable */ }
-  raw = null;
-  listeners.forEach((fn) => fn());
-}
-
-function subscribe(fn) {
-  listeners.add(fn);
-  const onStorage = (e) => { if (e.key === KEY) { raw = null; fn(); } };
-  window.addEventListener("storage", onStorage);
-  return () => { listeners.delete(fn); window.removeEventListener("storage", onStorage); };
-}
-
-const empty = [];
-export function useSantaEvents() {
-  const events = useSyncExternalStore(subscribe, read, () => empty);
-  const save = useCallback((event) => {
-    const all = read();
-    write(all.some((e) => e.id === event.id) ? all.map((e) => (e.id === event.id ? event : e)) : [...all, event]);
-  }, []);
-  const remove = useCallback((id) => write(read().filter((e) => e.id !== id)), []);
-  return { events, save, remove };
-}
+// Helpers shared by the Secret Santa screens. Exchanges are stored by the API (backend/santa),
+// which also runs the draw and decides what each person may see.
 
 const uid = (n = 8) => Math.random().toString(36).slice(2, 2 + n);
-const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const newId = () => uid(10);
-export function newCode() {
-  return Array.from({ length: 6 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join("");
-}
 
 export const eventTypes = ["Friends", "Family", "College", "Office", "Custom"];
 
 export const blankEvent = () => ({
-  id: newId(), code: newCode(), status: "draft", createdAt: new Date().toISOString(),
+  id: newId(), status: "draft",
   name: "", type: "Friends", description: "", theme: "Classic Christmas",
   dates: { open: "", close: "", reveal: "", exchange: "" }, mode: "physical",
   budgetMin: 300, budgetMax: 1000, giftTheme: "", giftKind: "either", restrictions: "", delivery: "in-person",
@@ -66,32 +24,6 @@ export function newParticipant(name, email) {
 export const giftStatuses = {
   "not-started": "Not started", planned: "Planned", purchased: "Purchased", wrapped: "Wrapped", delivered: "Delivered",
 };
-
-/** Random derangement honouring exclusion pairs and previous matches. Returns null when impossible. */
-export function drawNames(event) {
-  const people = event.participants.map((p) => p.id);
-  if (people.length < 3) return { error: "Add at least 3 participants before drawing." };
-  const banned = new Set();
-  for (const [a, b] of event.rules.exclusions) { banned.add(a + ">" + b); banned.add(b + ">" + a); }
-  if (event.rules.avoidPrevious) for (const [g, r] of Object.entries(event.previous || {})) banned.add(g + ">" + r);
-  const ok = (g, r) => !(event.rules.noSelf && g === r) && !banned.has(g + ">" + r);
-
-  for (let attempt = 0; attempt < 400; attempt++) {
-    const pool = [...people].sort(() => Math.random() - 0.5);
-    const taken = new Set();
-    const result = {};
-    const givers = [...people].sort(() => Math.random() - 0.5);
-    const place = (i) => {
-      if (i === givers.length) return true;
-      const g = givers[i];
-      const options = pool.filter((r) => !taken.has(r) && ok(g, r)).sort(() => Math.random() - 0.5);
-      for (const r of options) { taken.add(r); result[g] = r; if (place(i + 1)) return true; taken.delete(r); delete result[g]; }
-      return false;
-    };
-    if (place(0)) return { assignments: result };
-  }
-  return { error: "These exclusion rules leave no valid draw. Remove an exclusion pair and try again." };
-}
 
 const idea = (title, note, price) => ({ title, note, price });
 

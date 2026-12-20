@@ -11,6 +11,7 @@ const expected = {
   EventsFunction: "AWS::Serverless::Function",
   AssistantFunction: "AWS::Serverless::Function",
   ProfileFunction: "AWS::Serverless::Function",
+  SantaFunction: "AWS::Serverless::Function",
   NotificationDispatch: "AWS::Serverless::Function",
 };
 if (!/^Transform: AWS::Serverless-2016-10-31\s*$/m.test(template)

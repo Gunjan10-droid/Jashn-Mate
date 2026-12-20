@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ArrowLeft, Bell, CalendarDays, Gift, Heart, MessageCircleQuestion, Sparkles } from "lucide-react";
 import Card from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
@@ -14,7 +14,20 @@ const wishFields = [
   ["links", "Gift ideas and product links", "Paste links, one per line"], ["notes", "Personal notes", "Anything your Santa should know"],
 ];
 
-export default function ParticipantDashboard({ event, personId, save, onBack, onSwitch }) {
+function WishlistForm({ wishlist, act }) {
+  const [draft, setDraft] = useState(wishlist);
+  return <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); act.mutate({ action: "updateMe", wishlist: draft }); }}>
+    <h2 className="jm-santa-sub">My wishlist</h2>
+    <p className="jm-muted text-sm">Only your assigned Secret Santa can see it.</p>
+    {wishFields.map(([k, label, ph]) => <Field key={k} as={k === "links" || k === "notes" ? "textarea" : "input"} rows={k === "links" || k === "notes" ? 3 : undefined}
+      maxLength={k === "links" || k === "notes" ? 600 : 300} label={label} placeholder={ph} value={draft[k] || ""} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />)}
+    <div><Button type="submit" variant="primary" disabled={act.isPending}>Save wishlist</Button></div>
+    {act.isSuccess && <p className="jm-muted text-sm" role="status">Saved.</p>}
+  </form>;
+}
+
+export default function ParticipantDashboard({ event, act, onBack, onOpenOrganiser }) {
+  const personId = event.role.participantId;
   const me = event.participants.find((p) => p.id === personId);
   const [tab, setTab] = useState("home");
   const [question, setQuestion] = useState("");
@@ -26,8 +39,7 @@ export default function ParticipantDashboard({ event, personId, save, onBack, on
   const revealed = ["revealed", "completed"].includes(event.status) && event.revealMode === "digital";
   const asked = event.questions.filter((q) => q.fromId === personId);
   const received = event.questions.filter((q) => q.toId === personId);
-  const patchMe = (patch) => save({ ...event, participants: event.participants.map((p) => (p.id === personId ? { ...p, ...patch } : p)) });
-  const wish = useMemo(() => me?.wishlist ?? {}, [me]);
+  const patchMe = (patch) => act.mutate({ action: "updateMe", ...patch });
 
   if (!me) return null;
 
@@ -41,24 +53,21 @@ export default function ParticipantDashboard({ event, personId, save, onBack, on
         <div><h1 className="jm-santa-title">My Secret Santa</h1><p className="jm-muted">{event.name} · budget {inr(event.budgetMin)} to {inr(event.budgetMax)}</p></div>
         <Badge tone={drawn ? "pine" : "gold"}>{stageOf(event)}</Badge>
       </div>
-      <div className="jm-santa-row">
-        <Field as="select" label="Viewing as (demo)" value={personId} onChange={(e) => onSwitch(e.target.value)}>
-          {event.participants.filter((p) => p.joined).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </Field>
-      </div>
+      {onOpenOrganiser && <div><Button onClick={onOpenOrganiser}>Open organiser dashboard</Button></div>}
 
       <div className="jm-santa-tabs" role="tablist" aria-label="Participant dashboard">
         {tabs.map(([id, label, Icon]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}><Icon size={16} aria-hidden="true" />{label}</button>)}
       </div>
 
       <Card className="jm-santa-panel" role="tabpanel">
+        {act.error && <p role="alert" className="jm-santa-error">{act.error.message}</p>}
         {tab === "home" && <div className="grid gap-4">
           {!drawn ? <div className="jm-santa-wait"><b>Waiting for the draw</b><p className="jm-muted">The organiser will draw names after registration closes ({event.dates.close || "date not set"}). Fill in your wishlist while you wait.</p></div>
             : <div className="jm-santa-assign"><small>Assignment ready</small><b>You&apos;re gifting to {recipient?.name ?? "someone"}!</b><span>Only you can see this assignment.</span></div>}
           {drawn && <>
             <div>
               <h2 className="jm-santa-sub">My gift status</h2>
-              <Field as="select" label="Status" value={me.giftStatus} onChange={(e) => patchMe({ giftStatus: e.target.value })}>
+              <Field as="select" label="Status" disabled={act.isPending} value={me.giftStatus} onChange={(e) => patchMe({ giftStatus: e.target.value })}>
                 {Object.entries(giftStatuses).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </Field>
             </div>
@@ -68,21 +77,15 @@ export default function ParticipantDashboard({ event, personId, save, onBack, on
           </>}
           {revealed && <div className="jm-santa-assign"><small>Reveal</small><b>Your Secret Santa was {santa?.name ?? "unknown"}!</b></div>}
           {revealed && <div className="grid gap-2">
-            <Field as="textarea" rows={2} label={"Thank-you message to " + (santa?.name ?? "your Santa")} value={thanks} onChange={(e) => setThanks(e.target.value)} />
-            <div><Button variant="primary" disabled={!thanks.trim()} onClick={() => { save({ ...event, thanks: [...event.thanks, { id: crypto.randomUUID(), from: personId, to: santa?.id, text: thanks.trim() }] }); setThanks(""); }}>Send thank-you</Button></div>
+            <Field as="textarea" rows={2} maxLength={500} label={"Thank-you message to " + (santa?.name ?? "your Santa")} value={thanks} onChange={(e) => setThanks(e.target.value)} />
+            <div><Button variant="primary" disabled={!thanks.trim() || act.isPending} onClick={() => act.mutate({ action: "thank", text: thanks.trim() }, { onSuccess: () => setThanks("") })}>Send thank-you</Button></div>
             {event.thanks.filter((t) => t.to === personId).map((t) => <p key={t.id} className="jm-data-notice">Thank-you for your gift: {t.text}</p>)}
           </div>}
           {event.status === "revealed" && event.revealMode === "manual" && <p className="jm-data-notice">Manual reveal: guess your Santa at the gift exchange.</p>}
-          {event.status === "completed" && <p className="jm-data-notice">Event complete. {event.thanks.length} thank-you message(s) were shared. Thanks for taking part!</p>}
+          {event.status === "completed" && <p className="jm-data-notice">Event complete. {event.thanksCount} thank-you message(s) were shared. Thanks for taking part!</p>}
         </div>}
 
-        {tab === "wishlist" && <div className="grid gap-3">
-          <h2 className="jm-santa-sub">My wishlist</h2>
-          <p className="jm-muted text-sm">Visible to your assigned Secret Santa only.</p>
-          {wishFields.map(([k, label, ph]) => <Field key={k} as={k === "links" || k === "notes" ? "textarea" : "input"} rows={k === "links" || k === "notes" ? 3 : undefined}
-            label={label} placeholder={ph} value={wish[k] || ""} onChange={(e) => patchMe({ wishlist: { ...wish, [k]: e.target.value } })} />)}
-          <p className="jm-muted text-sm" role="status">Saved automatically.</p>
-        </div>}
+        {tab === "wishlist" && <WishlistForm key={event.updatedAt} wishlist={me.wishlist} act={act} />}
 
         {tab === "ideas" && <div className="grid gap-3">
           <h2 className="jm-santa-sub">AI gift ideas</h2>
@@ -102,17 +105,17 @@ export default function ParticipantDashboard({ event, personId, save, onBack, on
         {tab === "ask" && <div className="grid gap-4">
           <h2 className="jm-santa-sub">Ask anonymously</h2>
           {recipient && <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (!question.trim()) return;
-            save({ ...event, questions: [...event.questions, { id: crypto.randomUUID(), fromId: personId, toId: recipient.id, q: question.trim(), a: "" }] }); setQuestion(""); }}>
+            act.mutate({ action: "ask", text: question.trim() }, { onSuccess: () => setQuestion("") }); }}>
             <Field label={"Question for " + recipient.name + " (they will not see who asked)"} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={200} />
-            <div><Button type="submit" variant="primary" disabled={!question.trim()}>Send question</Button></div>
+            <div><Button type="submit" variant="primary" disabled={!question.trim() || act.isPending}>Send question</Button></div>
           </form>}
           {!recipient && <p className="jm-muted">You can ask questions after the draw.</p>}
           {asked.length > 0 && <div><h3 className="jm-santa-sub">Your questions</h3>
             <ul className="jm-santa-people">{asked.map((q) => <li key={q.id}><span>{q.q}<small>{q.a ? "Answer: " + q.a : "Waiting for an answer"}</small></span></li>)}</ul></div>}
           {received.length > 0 && <div><h3 className="jm-santa-sub">Questions from your Secret Santa</h3>
             <ul className="jm-santa-people">{received.map((q) => <li key={q.id}><span>{q.q}
-              <input aria-label={"Answer: " + q.q} className="mt-1 block min-h-11 w-full rounded-md border border-[var(--jm-line)] px-3 text-sm" defaultValue={q.a} placeholder="Type your answer, then leave the box"
-                onBlur={(e) => { if (e.target.value !== q.a) save({ ...event, questions: event.questions.map((x) => (x.id === q.id ? { ...x, a: e.target.value } : x)) }); }} /></span></li>)}</ul></div>}
+              <input aria-label={"Answer: " + q.q} className="mt-1 block min-h-11 w-full rounded-md border border-[var(--jm-line)] px-3 text-sm" defaultValue={q.a} placeholder="Type your answer, then leave the box" maxLength={300}
+                onBlur={(e) => { if (e.target.value !== q.a) act.mutate({ action: "answer", questionId: q.id, text: e.target.value }); }} /></span></li>)}</ul></div>}
         </div>}
 
         {tab === "dates" && <div className="grid gap-2"><h2 className="jm-santa-sub">Important dates</h2>

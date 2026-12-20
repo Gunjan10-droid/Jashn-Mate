@@ -108,8 +108,10 @@ export default function Ambience() {
       if (winter) {
         const mouse = e.pointerType === "mouse" && e.button === 0;
         const ledge = mouse ? findLedge(e.clientX, e.clientY) : null;
-        const used = scene.down(e.clientX, e.clientY, { ledge, blocked: Boolean(interactive(e.target)) || e.pointerType !== "mouse" || e.button !== 0 });
-        if (used) { consumed = true; e.preventDefault(); }
+        const control = Boolean(interactive(e.target));
+        const used = scene.down(e.clientX, e.clientY, { ledge, blocked: control || e.pointerType !== "mouse" || e.button !== 0 });
+        // A flake drifting past a button still bursts, but the button gets its click.
+        if (used === true || (used && !control)) { consumed = true; e.preventDefault(); }
         return;
       }
       burst(e.clientX, e.clientY, 9, 3.2);

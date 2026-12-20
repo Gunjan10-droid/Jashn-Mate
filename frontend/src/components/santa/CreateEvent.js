@@ -9,7 +9,7 @@ import { blankEvent, eventTypes, inr, newParticipant } from "@/lib/santa-store";
 
 const steps = ["Event details", "Event dates", "Gift rules", "Participants", "Matching rules", "Preview"];
 
-export default function CreateEvent({ onCancel, onPublish }) {
+export default function CreateEvent({ onCancel, onPublish, busy = false, error: publishError = "" }) {
   const [event, setEvent] = useState(blankEvent);
   const [step, setStep] = useState(0);
   const [error, setError] = useState("");
@@ -28,6 +28,7 @@ export default function CreateEvent({ onCancel, onPublish }) {
       if (!(open <= close && close <= reveal && reveal <= exchange)) return "Dates must run in order: opening, closing, reveal, exchange.";
     }
     if (step === 2 && Number(event.budgetMin) > Number(event.budgetMax)) return "Minimum budget cannot be above the maximum.";
+    if (step === 3 && !(Number(event.limit) >= 3 && Number(event.limit) <= 50)) return "Set a participant limit between 3 and 50.";
     if (step === 3 && event.participants.length > Number(event.limit)) return "You have more participants than the limit.";
     return "";
   }
@@ -113,7 +114,7 @@ export default function CreateEvent({ onCancel, onPublish }) {
         </div>}
 
         {step === 3 && <div className="grid gap-4">
-          <Field type="number" min="3" max="500" label="Participant limit" value={event.limit} onChange={(e) => set("limit", Number(e.target.value))} />
+          <Field type="number" min="3" max="50" label="Participant limit" value={event.limit} onChange={(e) => set("limit", Number(e.target.value))} />
           <form className="jm-santa-row" onSubmit={(e) => { e.preventDefault(); if (addPerson(person.name, person.email)) setPerson({ name: "", email: "" }); }}>
             <Field label="Name" value={person.name} onChange={(e) => setPerson({ ...person, name: e.target.value })} />
             <Field type="email" label="Email (optional)" value={person.email} onChange={(e) => setPerson({ ...person, email: e.target.value })} />
@@ -166,12 +167,12 @@ export default function CreateEvent({ onCancel, onPublish }) {
           </dl>
         </div>}
 
-        {error && <p role="alert" className="jm-santa-error">{error}</p>}
+        {(error || (step === steps.length - 1 && publishError)) && <p role="alert" className="jm-santa-error">{error || publishError}</p>}
         <div className="jm-santa-actions">
           <Button disabled={step === 0} onClick={() => { setError(""); setStep((s) => s - 1); }}><ArrowLeft aria-hidden="true" /> Back</Button>
           {step < steps.length - 1
             ? <Button variant="primary" onClick={next}>Next <ArrowRight aria-hidden="true" /></Button>
-            : <Button variant="primary" onClick={() => onPublish({ ...event, status: "open" })}>Publish event</Button>}
+            : <Button variant="primary" disabled={busy} onClick={() => onPublish({ ...event, status: "open" })}>{busy ? "Publishing…" : "Publish event"}</Button>}
         </div>
       </Card>
     </div>

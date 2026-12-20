@@ -1,6 +1,6 @@
 import { accessSession, authConfig } from "@/lib/cognito-server";
 
-const allowed = /^(?:events|events\/create|events\/extract(?:\/[a-f0-9-]+)?|events\/[a-f0-9-]+(?:\/plan)?|dashboard|calendar|festivals(?:\/[a-z0-9-]+\/plan)?|gifts(?:\/(?:targets|[a-f0-9-]+))?|navigation\/(?:geocode|route|arrival)|reminders(?:\/(?:[a-z0-9-]+|festival-(?:gift|departure|pre-day|event-day)-FESTIVAL%23[0-9]{4}%23[a-z0-9-]+))?|notifications(?:\/[a-z0-9-]+)?|me(?:\/preferences)?|assistant\/(?:turns|sessions\/(?:current|[a-f0-9-]+)|drafts\/[a-f0-9-]+\/confirm)|uploads\/presign)$/;
+const allowed = /^(?:events|events\/create|events\/extract(?:\/[a-f0-9-]+)?|events\/[a-f0-9-]+(?:\/plan)?|dashboard|calendar|festivals(?:\/[a-z0-9-]+\/plan)?|gifts(?:\/(?:targets|[a-f0-9-]+))?|navigation\/(?:geocode|route|arrival)|reminders(?:\/(?:[a-z0-9-]+|festival-(?:gift|departure|pre-day|event-day)-FESTIVAL%23[0-9]{4}%23[a-z0-9-]+))?|notifications(?:\/[a-z0-9-]+)?|me(?:\/preferences)?|assistant\/(?:turns|sessions\/(?:current|[a-f0-9-]+)|drafts\/[a-f0-9-]+\/confirm)|uploads\/presign|santa(?:\/(?:[0-9a-f-]{36}|codes\/[A-Za-z0-9]{6}(?:\/join)?))?)$/;
 const headers = { "Cache-Control": "private, no-store", "Content-Type": "application/json" };
 
 function failure(status, code, message) {
