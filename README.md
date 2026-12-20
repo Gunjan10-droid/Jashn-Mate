@@ -6,7 +6,7 @@ Jashn-Mate is a web app for people with a crowded celebration calendar: weddings
  
 Built for **Winter Hacks** (WeMakeDevs x AWS Builder Center) by team **WinForDev**.
  
-- Demo video: 
+- Demo video: https://youtube.com/playlist?list=PLBoVKqkEYyvQ&si=M1FfKvGK_i1-z6Oe
  
 ## Who it is for
  
