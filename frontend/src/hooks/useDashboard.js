@@ -6,5 +6,5 @@ import { getDashboard } from "@/services/dashboard.service";
 
 export default function useDashboard() {
   const { ready } = useEventAccess();
-  return useQuery({ queryKey: ["dashboard"], queryFn: ({ signal }) => getDashboard({ signal }), enabled: ready });
+  return useQuery({ queryKey: ["dashboard"], queryFn: ({ signal }) => getDashboard({ signal }), enabled: ready, refetchOnWindowFocus: true });
 }

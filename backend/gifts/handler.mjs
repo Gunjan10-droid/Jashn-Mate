@@ -7,7 +7,7 @@ import { deleteRecord, listRecords, publicRecord, readRecord, saveRecord, table 
 import { requireEvent } from "../events/store.mjs";
 
 export const gift = z.strictObject({
-  name: shortText, category: shortText, plannedBudget: money, actualAmount: money,
+  name: shortText, recipient: shortText.optional(), category: shortText, plannedBudget: money, actualAmount: money,
   preference: z.enum(["undecided", "online", "in-store"]), store: shortText,
   deadline: z.iso.date().nullable(), status: z.enum(["not-decided", "planned", "purchased", "delivered"]), notes,
   reminderEnabled: z.boolean().optional(),

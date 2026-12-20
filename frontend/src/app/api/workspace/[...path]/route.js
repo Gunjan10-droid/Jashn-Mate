@@ -1,6 +1,6 @@
 import { accessSession, authConfig } from "@/lib/cognito-server";
 
-const allowed = /^(?:events|events\/create|events\/extract(?:\/[a-f0-9-]+)?|events\/[a-f0-9-]+(?:\/plan)?|dashboard|calendar|festivals(?:\/[a-z0-9-]+\/plan)?|gifts(?:\/(?:targets|[a-f0-9-]+))?|navigation\/(?:geocode|route|arrival)|reminders(?:\/[a-z0-9-]+)?|notifications(?:\/[a-z0-9-]+)?|me(?:\/preferences)?|assistant\/(?:turns|sessions\/[a-f0-9-]+|drafts\/[a-f0-9-]+\/confirm)|uploads\/presign)$/;
+const allowed = /^(?:events|events\/create|events\/extract(?:\/[a-f0-9-]+)?|events\/[a-f0-9-]+(?:\/plan)?|dashboard|calendar|festivals(?:\/[a-z0-9-]+\/plan)?|gifts(?:\/(?:targets|[a-f0-9-]+))?|navigation\/(?:geocode|route|arrival)|reminders(?:\/(?:[a-z0-9-]+|festival-(?:gift|departure|pre-day|event-day)-FESTIVAL%23[0-9]{4}%23[a-z0-9-]+))?|notifications(?:\/[a-z0-9-]+)?|me(?:\/preferences)?|assistant\/(?:turns|sessions\/(?:current|[a-f0-9-]+)|drafts\/[a-f0-9-]+\/confirm)|uploads\/presign)$/;
 const headers = { "Cache-Control": "private, no-store", "Content-Type": "application/json" };
 
 function failure(status, code, message) {
@@ -9,7 +9,7 @@ function failure(status, code, message) {
 
 async function forward(request, { params }) {
   const { path } = await params;
-  const resource = path.join("/");
+  const resource = path.map(encodeURIComponent).join("/");
   if (!allowed.test(resource)) return failure(404, "NOT_FOUND", "Unknown workspace route.");
   try {
     const isRead = request.method === "GET";
@@ -39,7 +39,9 @@ async function forward(request, { params }) {
       method: request.method, headers: forwarded, body, ...(body && { duplex: "half" }),
       cache: "no-store", redirect: "error", signal: AbortSignal.any([request.signal, AbortSignal.timeout(29_000)]),
     });
-    return new Response(response.body, { status: response.status, headers });
+    const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-amzn-requestid");
+    return new Response(response.body, { status: response.status,
+      headers: { ...headers, ...(requestId && { "x-request-id": requestId }) } });
   } catch {
     return failure(503, "API_UNAVAILABLE", "The workspace service did not respond.");
   }

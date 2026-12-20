@@ -17,8 +17,10 @@ if (!/^Transform: AWS::Serverless-2016-10-31\s*$/m.test(template)
   || /AWS::IAM::OIDCProvider|^  (?:DeploymentArtifacts|GitHubDeployRole|CloudFormationExecutionRole):/m.test(template)) {
   throw new Error("The application deployment must use the workspace SAM template, without bootstrap resources.");
 }
+const resources = template.split(/^Resources:\s*$/m)[1]?.split(/^\S/m)[0] ?? "";
+const entries = new Map([...resources.matchAll(/^  (\w+):[ \t]*\r?\n((?:^ {4,}.*\r?\n|^\s*\r?\n)*)/gm)]
+  .map(([, id, body]) => [id, body.match(/^    Type:\s*(\S+)/m)?.[1]]));
 for (const [logicalId, type] of Object.entries(expected)) {
-  const marker = "  " + logicalId + ":\n    Type: " + type;
-  if (!template.replaceAll("\r\n", "\n").includes(marker)) throw new Error("Missing " + logicalId + " (" + type + ").");
+  if (entries.get(logicalId) !== type) throw new Error("Missing " + logicalId + " (" + type + ").");
 }
 console.log("Workspace SAM template contract verified.");

@@ -1,6 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { cookies } from "next/headers";
 import { getIronSession } from "iron-session";
+import { safeReturn } from "./auth-return";
 
 const accessLifetime = 8 * 60 * 60;
 
@@ -18,11 +19,6 @@ export function authConfig() {
   return { cognito, clientId, password, origin, callback: new URL("/api/session/callback", origin).href };
 }
 
-export function safeReturn(value) {
-  return typeof value === "string" && /^\/dashboard(?:\/[A-Za-z0-9._~/-]*)?(?:\?[^\r\n\\#]*)?$/.test(value)
-    && !value.includes("//") && !value.split(/[/?]/).some((part) => part === ".." || part === ".")
-    ? value : "/dashboard";
-}
 
 async function session(name, ttl = accessLifetime) {
   const { password, origin } = authConfig();

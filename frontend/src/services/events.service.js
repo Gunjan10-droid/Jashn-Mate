@@ -15,9 +15,23 @@ export const removeEvent = (id, version) => request(eventPath(id), {
 export const startExtraction = (body, signal) => request("/events/extract", { method: "POST", body, signal });
 export const readExtraction = (id, signal) => request("/events/extract/" + encodeURIComponent(id), { signal });
 
+export const cancelExtraction = (id) => request("/events/extract/" + encodeURIComponent(id), { method: "DELETE" });
+
+const invitationExtensions = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", pdf: "application/pdf",
+  webm: "audio/webm", ogg: "audio/ogg", wav: "audio/wav", mp3: "audio/mpeg",
+  mp4: "audio/mp4", m4a: "audio/m4a",
+};
+
+export function invitationContentType(file) {
+  const declared = file.type.split(";")[0].trim().toLowerCase();
+  if (declared && declared !== "application/octet-stream") return declared;
+  return invitationExtensions[file.name?.split(".").pop()?.toLowerCase()] || "";
+}
+
 export async function uploadInvitation(sourceType, file, signal) {
   const upload = await request("/uploads/presign", {
-    method: "POST", body: { sourceType, contentType: file.type.split(";")[0], size: file.size }, signal,
+    method: "POST", body: { sourceType, contentType: invitationContentType(file), size: file.size }, signal,
   });
   const form = new FormData();
   for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
@@ -27,6 +41,10 @@ export async function uploadInvitation(sourceType, file, signal) {
     method: "POST", body: form, credentials: "omit", redirect: "error",
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });
-  if (!result.ok) throw new Error("The upload failed. Select your file and try again.");
+  if (!result.ok) {
+    throw new Error(result.status === 403
+      ? "The upload authorization expired or was rejected. Select the file again to get a new upload."
+      : "The upload failed. Select your file and try again.");
+  }
   return upload.id;
 }

@@ -23,7 +23,7 @@ export default function CreateEvent({ initialDate }) {
   function save(event) {
     requestId.current ??= crypto.randomUUID();
     mutation.mutate({ event, sourceType, requestId: requestId.current }, {
-      onSuccess: (saved) => router.push("/dashboard/events/" + saved.id),
+      onSuccess: (saved) => router.push("/dashboard/planner?view=events&created=" + saved.id + "#event-" + saved.id),
     });
   }
 

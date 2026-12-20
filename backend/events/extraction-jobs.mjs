@@ -48,10 +48,11 @@ export async function updateJob(userId, id, fields, expectedStatus, dropText = f
 
 export function publicJob(job) {
   if (["queued", "processing"].includes(job.status) && job.deadlineAt <= Date.now()) {
-    return { id: job.id, sourceType: job.sourceType, status: "failed", message: "Processing timed out. Try a smaller file or enter the details manually." };
+    return { id: job.id, sourceType: job.sourceType, status: "failed", code: "EXTRACTION_TIMEOUT", message: "Processing timed out. Try a smaller file or enter the details manually." };
   }
   return {
     id: job.id, status: job.status, sourceType: job.sourceType,
+    ...(job.code && { code: job.code }),
     ...(job.result && { result: job.result }),
     ...(job.message && { message: job.message }),
   };

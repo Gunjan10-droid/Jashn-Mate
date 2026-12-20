@@ -8,6 +8,8 @@ import { useEventMutation, useEvents } from "@/hooks/useEvents";
 import Field from "@/components/workspace/Field";
 import AssistantAction from "@/components/workspace/AssistantAction";
 import { editPlan } from "@/services/events.service";
+import PlanVoice from "@/components/planner/PlanVoice";
+import { destinationOf } from "../../../../backend/shared/travel.mjs";
 import { EventError } from "./EventStates";
 
 const control = "mt-1 block min-h-11 w-full rounded-md border border-[var(--jm-line)] px-3 py-2";
@@ -70,8 +72,11 @@ export default function EventPlan({ event, reload }) {
       <div className="my-3 flex flex-wrap gap-2">
         <Button href={"/dashboard/navigation/" + event.id}>Open navigation</Button>
         <AssistantAction kind="event" target={event.id} />
+        <Button href="/dashboard/reminders#reminder-preferences">Reminder preferences</Button>
+        {event.giftRequired && event.status !== "cancelled" && <Button href={"/dashboard/gifts?target=" + event.id}>Continue to Gift Planning</Button>}
       </div>
       <h2 className="mb-4 text-lg font-semibold">Attendance and checklist</h2>
+      <PlanVoice onText={(transcript) => { setSaved(false); setNotes((current) => [current, transcript].filter(Boolean).join("\n").slice(0, 3000)); }} />
       <form onSubmit={submit} onChange={() => setSaved(false)}>
         <fieldset className="grid gap-4 text-sm" disabled={mutation.isPending}>
           <label>Attendance time ({event.timeZone})
@@ -81,7 +86,7 @@ export default function EventPlan({ event, reload }) {
             <Field type="time" label="Planned departure override" value={departureTime}
           onChange={(event) => setDepartureTime(event.target.value)} />
         <Field label="Pickup or departure location" maxLength={500} value={travel.pickup} onChange={(e) => update("pickup", e.target.value)} />
-            <Field label="Destination (defaults to event venue)" maxLength={500} value={travel.destination} onChange={(e) => update("destination", e.target.value)} />
+            <Field label="Destination" placeholder={destinationOf(event) || "Event venue or address"} maxLength={500} value={travel.destination} onChange={(e) => update("destination", e.target.value)} />
             <Field as="select" label="Travel mode" value={travel.travelMode} onChange={(e) => update("travelMode", e.target.value)}>
               <option value="Car">Car</option><option value="Pedestrian">Walk</option><option value="Scooter">Scooter</option><option value="Truck">Truck</option>
             </Field>

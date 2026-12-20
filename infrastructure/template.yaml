@@ -30,6 +30,34 @@ Parameters:
   GroqModelId:
     Type: String
     Default: openai/gpt-oss-120b
+  EventExtractionProvider:
+    Type: String
+    Default: groq
+    AllowedValues: [groq, bedrock, disabled]
+  EventExtractionModelId:
+    Type: String
+    Default: ''
+    Description: Overrides the event model without changing assistant reasoning
+  ImageExtractionProvider:
+    Type: String
+    Default: groq
+    AllowedValues: [groq, textract]
+  GroqVisionModelId:
+    Type: String
+    Default: qwen/qwen3.8-27b
+    MinLength: 1
+  AudioTranscriptionProvider:
+    Type: String
+    Default: groq
+    AllowedValues: [groq, transcribe]
+  GroqTranscriptionModelId:
+    Type: String
+    Default: whisper-large-v3-turbo
+    MinLength: 1
+  PdfExtractionProvider:
+    Type: String
+    Default: pdf-parser-groq-vision
+    AllowedValues: [pdf-parser-groq-vision, textract]
   BedrockWebGrounding:
     Type: String
     Default: 'false'
@@ -71,21 +99,42 @@ Parameters:
 
 Rules:
   GroqCredentialRequired:
-    RuleCondition: !Equals [!Ref AiProvider, groq]
+    RuleCondition: !Or
+      - !Equals [!Ref AiProvider, groq]
+      - !Equals [!Ref EventExtractionProvider, groq]
+      - !Equals [!Ref ImageExtractionProvider, groq]
+      - !Equals [!Ref AudioTranscriptionProvider, groq]
+      - !Equals [!Ref PdfExtractionProvider, pdf-parser-groq-vision]
     Assertions:
       - Assert: !Not [!Equals [!Ref GroqSecretArn, 'arn:aws:secretsmanager:ap-south-1:000000000000:secret:not-configured']]
         AssertDescription: Groq requires a configured and bootstrap-approved secret ARN.
   BedrockConfigurationRequired:
-    RuleCondition: !Equals [!Ref AiProvider, bedrock]
+    RuleCondition: !Or
+      - !Equals [!Ref AiProvider, bedrock]
+      - !Equals [!Ref EventExtractionProvider, bedrock]
     Assertions:
-      - Assert: !Not [!Equals [!Ref BedrockModelId, '']]
-        AssertDescription: Bedrock requires an approved model or inference profile.
+      - Assert: !Or
+          - !Not [!Equals [!Ref BedrockModelId, '']]
+          - !And
+              - !Not [!Equals [!Ref AiProvider, bedrock]]
+              - !Not [!Equals [!Ref EventExtractionModelId, '']]
+        AssertDescription: Bedrock requires an approved model or inference profile for each enabled role.
       - Assert: !Not [!Contains [!Ref BedrockResourceArns, 'arn:aws:bedrock:ap-south-1::foundation-model/not-configured']]
         AssertDescription: Bedrock requires approved IAM model resource ARNs.
 
 Conditions:
   UseGroq: !Equals [!Ref AiProvider, groq]
   UseBedrock: !Equals [!Ref AiProvider, bedrock]
+  WorkerUsesGroq: !Or
+    - !Equals [!Ref EventExtractionProvider, groq]
+    - !Equals [!Ref ImageExtractionProvider, groq]
+    - !Equals [!Ref AudioTranscriptionProvider, groq]
+    - !Equals [!Ref PdfExtractionProvider, pdf-parser-groq-vision]
+  WorkerUsesBedrock: !Equals [!Ref EventExtractionProvider, bedrock]
+  WorkerUsesTextract: !Or
+    - !Equals [!Ref ImageExtractionProvider, textract]
+    - !Equals [!Ref PdfExtractionProvider, textract]
+  WorkerUsesTranscribe: !Equals [!Ref AudioTranscriptionProvider, transcribe]
   UseGrounding: !And [!Equals [!Ref AiProvider, bedrock], !Equals [!Ref BedrockWebGrounding, 'true']]
   HasNotificationEmail: !And
     - !Not [!Equals [!Ref NotificationFrom, '']]
@@ -252,7 +301,7 @@ Resources:
                 Resource: [!GetAtt WorkspaceTable.Arn, !GetAtt EventsTable.Arn]
               - Effect: Allow
                 Action: dynamodb:ConditionCheckItem
-                Resource: !GetAtt EventsTable.Arn
+                Resource: [!GetAtt EventsTable.Arn, !GetAtt WorkspaceTable.Arn]
               - !If
                 - UseBedrock
                 - {Effect: Allow, Action: 'bedrock:InvokeModel', Resource: !Ref BedrockResourceArns}
@@ -361,18 +410,26 @@ Resources:
         ExtractionStatus:
           Type: HttpApi
           Properties: {ApiId: !Ref EventApi, Path: '/events/extract/{jobId}', Method: GET}
+        CancelExtraction:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/events/extract/{jobId}', Method: DELETE}
 
   ExtractionWorker:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: ../backend/
       Handler: events/extraction-worker.handler
-      Timeout: 60
-      MemorySize: 512
+      Timeout: 120
+      MemorySize: 1024
       Environment:
         Variables:
-          AI_PROVIDER: !Ref AiProvider
-          GROQ_MODEL_ID: !Ref GroqModelId
+          EVENT_EXTRACTION_PROVIDER: !Ref EventExtractionProvider
+          EVENT_EXTRACTION_MODEL_ID: !Ref EventExtractionModelId
+          IMAGE_EXTRACTION_PROVIDER: !Ref ImageExtractionProvider
+          GROQ_VISION_MODEL_ID: !Ref GroqVisionModelId
+          AUDIO_TRANSCRIPTION_PROVIDER: !Ref AudioTranscriptionProvider
+          GROQ_TRANSCRIPTION_MODEL_ID: !Ref GroqTranscriptionModelId
+          PDF_EXTRACTION_PROVIDER: !Ref PdfExtractionProvider
           GROQ_SECRET_ARN: !Ref GroqSecretArn
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           BEDROCK_REGION: !If [HasBedrockRegion, !Ref BedrockRegion, !Ref 'AWS::Region']
@@ -424,7 +481,24 @@ Resources:
             Type: Task
             Resource: !GetAtt ExtractionWorker.Arn
             Retry:
-              - ErrorEquals: [Lambda.ServiceException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+              - ErrorEquals: [Lambda.ServiceException, Lambda.SdkClientException, Lambda.TooManyRequestsException, ThrottlingException, ProvisionedThroughputExceededException]
+                IntervalSeconds: 2
+                BackoffRate: 2
+                MaxAttempts: 3
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: null
+                Next: RecordFailure
+            Next: Finished
+          RecordFailure:
+            Type: Task
+            Resource: !GetAtt ExtractionWorker.Arn
+            Parameters:
+              userId.$: $.userId
+              id.$: $.id
+              workflowFailure: true
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.SdkClientException, Lambda.TooManyRequestsException, ThrottlingException, ProvisionedThroughputExceededException]
                 IntervalSeconds: 2
                 BackoffRate: 2
                 MaxAttempts: 3
@@ -432,9 +506,21 @@ Resources:
           Finished:
             Type: Choice
             Choices:
+              - And:
+                  - Variable: $.failed
+                    IsPresent: true
+                  - Variable: $.failed
+                    BooleanEquals: true
+                Next: ExtractionFailed
               - Variable: $.done
                 BooleanEquals: true
                 Next: End
+              - And:
+                  - Variable: $.direct
+                    IsPresent: true
+                  - Variable: $.direct
+                    BooleanEquals: true
+                Next: Process
             Default: WaitForProvider
           WaitForProvider:
             Type: Wait
@@ -442,6 +528,10 @@ Resources:
             Next: Process
           End:
             Type: Succeed
+          ExtractionFailed:
+            Type: Fail
+            Error: InvitationExtractionFailed
+            Cause: See the owner-scoped job outcome and the worker diagnostic.
 
 
   FestivalsFunction:
@@ -587,7 +677,7 @@ Resources:
             FunctionResponseTypes: [ReportBatchItemFailures]
             FilterCriteria:
               Filters:
-                - Pattern: '{"dynamodb":{"Keys":{"sk":{"S":[{"prefix":"GIFT#"},{"prefix":"FESTIVAL#"}]}}}}'
+                - Pattern: '{"dynamodb":{"Keys":{"sk":{"S":[{"prefix":"GIFT#"},{"prefix":"FESTIVAL#"},"PROFILE#PREFERENCES"]}}}}'
 
   NotificationDispatch:
     Type: AWS::Serverless::Function
@@ -734,37 +824,49 @@ Resources:
                 Resource:
                   - !Sub '${InvitationsBucket.Arn}/processing/*'
                   - !Sub '${InvitationsBucket.Arn}/transcripts/*'
-              # Textract's document text detection actions do not support resource-level IAM.
-              - Effect: Allow
-                Action: [textract:StartDocumentTextDetection, textract:GetDocumentTextDetection]
-                Resource: '*'
-                Condition:
-                  StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
-              # Transcribe batch actions also lack resource-level grants.
-              - Effect: Allow
-                Action: transcribe:StartTranscriptionJob
-                Resource: '*'
-                Condition:
-                  StringEquals:
-                    'aws:RequestedRegion': !Ref 'AWS::Region'
-                    'transcribe:OutputBucketName': !Ref InvitationsBucket
-                  StringLike: {'transcribe:OutputKey': 'transcripts/*'}
-              - Effect: Allow
-                Action: transcribe:GetTranscriptionJob
-                Resource: '*'
-                Condition:
-                  StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
-              - Effect: Allow
-                Action: iam:PassRole
-                Resource: !GetAtt TranscribeDataRole.Arn
-                Condition:
-                  StringEquals: {'iam:PassedToService': transcribe.amazonaws.com}
+              # These batch service actions require '*' in Resource. Constrain region,
+              # output bucket and prefix where the services support those IAM conditions.
               - !If
-                - UseBedrock
+                - WorkerUsesTextract
+                - Effect: Allow
+                  Action: [textract:StartDocumentTextDetection, textract:GetDocumentTextDetection]
+                  Resource: '*'
+                  Condition:
+                    StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
+                - !Ref 'AWS::NoValue'
+              - !If
+                - WorkerUsesTranscribe
+                - Effect: Allow
+                  Action: transcribe:StartTranscriptionJob
+                  Resource: '*'
+                  Condition:
+                    StringEquals:
+                      'aws:RequestedRegion': !Ref 'AWS::Region'
+                      'transcribe:OutputBucketName': !Ref InvitationsBucket
+                    StringLike: {'transcribe:OutputKey': 'transcripts/*'}
+                - !Ref 'AWS::NoValue'
+              - !If
+                - WorkerUsesTranscribe
+                - Effect: Allow
+                  Action: transcribe:GetTranscriptionJob
+                  Resource: '*'
+                  Condition:
+                    StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
+                - !Ref 'AWS::NoValue'
+              - !If
+                - WorkerUsesTranscribe
+                - Effect: Allow
+                  Action: iam:PassRole
+                  Resource: !GetAtt TranscribeDataRole.Arn
+                  Condition:
+                    StringEquals: {'iam:PassedToService': transcribe.amazonaws.com}
+                - !Ref 'AWS::NoValue'
+              - !If
+                - WorkerUsesBedrock
                 - {Effect: Allow, Action: 'bedrock:InvokeModel', Resource: !Ref BedrockResourceArns}
                 - !Ref 'AWS::NoValue'
               - !If
-                - UseGroq
+                - WorkerUsesGroq
                 - {Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref GroqSecretArn}
                 - !Ref 'AWS::NoValue'
 
@@ -814,7 +916,7 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:ConditionCheckItem]
                 Resource: !GetAtt WorkspaceTable.Arn
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
@@ -927,10 +1029,10 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:ConditionCheckItem]
                 Resource: !GetAtt WorkspaceTable.Arn
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem, dynamodb:Query]
                 Resource: !GetAtt EventsTable.Arn
               - Effect: Allow
                 Action: dynamodb:Query

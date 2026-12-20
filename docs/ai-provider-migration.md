@@ -1,48 +1,37 @@
-# Migrate Jashn-Mate from Groq to Amazon Bedrock
+# Configure or migrate extraction providers
 
-## Active integration
-
-The production decision is `AI_PROVIDER=groq`, model `openai/gpt-oss-120b` at `https://api.groq.com/openai/v1/chat/completions`. The Node fetch adapter and AWS SDK Converse adapter share `infer()` in `backend/shared/ai.mjs`. Use the server-only `GROQ_API_KEY` for a local process or the exact `GROQ_SECRET_ARN` on Lambda. Store the raw key as a Secrets Manager secret string, never as a template parameter value or repository variable. The ARN is configuration. The service caches the value for five minutes.
-
-`backend/events/extraction-worker.mjs` sends text, Amazon Transcribe output or Amazon Textract OCR text to structured inference. GPT-OSS receives no image, PDF or audio bytes. `backend/assistant/handler.mjs` supplies owned context for planning. Explicit research uses `tool_choice: "required"` and `tools: [{type:"browser_search"}]` in a separate chat completion without structured output. Send only the public query to that tool. Retain returned reference text and render separate links when HTTPS source annotations are provided. Another call generates a strict JSON draft, which the backend validates against domain schemas. Explicit confirmation checks ownership/version and atomically records both the application write and saved draft. [Groq Browser Search](https://console.groq.com/docs/tool-use/built-in-tools/browser-search) · [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs)
-
-## Target
-
-Nova 2 Lite base ID is `amazon.nova-2-lite-v1:0`. AWS documents `global.amazon.nova-2-lite-v1:0` from Mumbai for ordinary inference, subject to global routing approval. US Web Grounding requires `us.amazon.nova-2-lite-v1:0` at a supported US source endpoint such as `us-east-1`. Model IAM must allow `bedrock:InvokeModel` on the exact inference profile and required destination foundation-model ARNs. Grounding also needs `bedrock:InvokeTool` on `arn:aws:bedrock::<account-id>:system-tool/amazon.nova_grounding`. No streaming action is required by this implementation. It uses Converse text input and parses text and citation blocks. Retain Transcribe and Textract, and always validate generated JSON. [Model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html) · [Web Grounding](https://docs.aws.amazon.com/nova/latest/nova2-userguide/web-grounding.html) · [Cross-Region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html)
-
-Marketplace entitlement where applicable, workload IAM/SCP, and account eligibility are independent. The reported “Operation not allowed” account restriction remains with AWS Support. A listed model/profile does not establish successful invocation.
-
-## Migration after approval
-
-1. Obtain AWS Support status, approved geography, staging role and a spend cap. Choose source region and profile for the intended feature.
-2. Inspect the exact resource graph using an operator role with `bedrock:GetInferenceProfile`:
-   ~~~sh
-   aws bedrock get-inference-profile --profile festisync --region "$MODEL_REGION" \
-     --inference-profile-identifier "$PROFILE_ID" \
-     --query '{profile:inferenceProfileArn,models:models[*].modelArn}'
-   ~~~
-   Restrict both policies to the returned profile and appropriate destination model ARNs. Check IAM/SCP at every destination.
-3. Using the staging runtime permission set, smoke-test with synthetic prompts:
-   ~~~sh
-   aws bedrock-runtime converse --profile festisync --region "$MODEL_REGION" \
-     --model-id "$PROFILE_ID" --messages '[{"role":"user","content":[{"text":"Return a short greeting."}]}]'
-   ~~~
-   For approved US grounding, add `--tool-config '{"tools":[{"systemTool":{"name":"nova_grounding"}}]}'` for a public current-fact query and inspect citation blocks. These are proposed commands, not live-verified commands.
-4. Set bootstrap `AllowedBedrockResourceArns`, and `AllowBedrockGrounding=true` only if approved. Keep the Groq credential scope for rollback. Review the bootstrap change set separately.
-5. Set GitHub variables `AI_PROVIDER=bedrock`, `BEDROCK_MODEL_ID`, `BEDROCK_REGION`, `BEDROCK_RESOURCE_ARNS` and optionally `BEDROCK_WEB_GROUNDING=true`. The workflow passes matching SAM configuration. In a local mocked process set equivalent runtime variables. Do not commit secrets or add a second database.
-6. Run the backend tests and SAM validation. Review the application change set, confirm no unintended resource replacements and deploy only with separate authorization.
-7. Verify conversation, text and OCR/transcript extraction, gift recommendations, and event/gift confirmation with two staging accounts. Check false and repeated confirmation, expired sessions, unavailable model, malformed output and 429. Verify grounded sources if enabled and clear unavailable status otherwise. Compare timings and volume against approved limits.
-
-| Actual path | Responsibility | Migration change |
+| Function | Production provider | Selectable alternative |
 | --- | --- | --- |
-| `backend/shared/ai.mjs` | Provider selection, model calls and sources | Configuration only. Modify only if verified provider behavior needs a contract change. |
-| `infrastructure/bootstrap.yaml` | Model/secret permission ceiling | Parameter update for approved model ARNs and optional grounding. |
-| `infrastructure/template.yaml` | Lambda configuration and scoped roles | Application parameters only. |
-| `.github/workflows/deploy-backend.yml` | Input validation and deployment | Repository variables only. |
-| `backend/events/extraction-worker.mjs` | Content normalization, OCR, transcription | No change. |
-| `backend/assistant/handler.mjs` | Authorized context, schema and confirmation | No change. |
-| `frontend/src/components/assistant/AssistantPage.js` | User-visible suggestions and consent | No change. |
+| Structured event details | Groq GPT-OSS 120B through strict JSON Schema | Bedrock Converse or disabled |
+| JPG and PNG | Groq Qwen 3.8 27B reads visible text | Amazon Textract |
+| PDF | Local PDFium text extraction and Groq Vision for scanned pages | Amazon Textract |
+| Voice and uploaded audio | Groq Whisper Large V3 Turbo transcription | Amazon Transcribe |
+| Assistant research and reasoning | Groq GPT-OSS 120B | Bedrock Converse or disabled |
 
-Review provider retention, data transfer, search disclosure, request cost and quota before rollout. Limit research to public facts and keep raw tokens, invitations and addresses out of logs. Configure vendor and AWS budget and rate-limit controls. The app uses bounded histories and calls, and does not switch providers when a call fails. [Bedrock pricing](https://aws.amazon.com/bedrock/pricing/) · [Groq spend controls](https://console.groq.com/docs/spend-limits)
+[Configuration table and release procedure](final-deployment-runbook.md#multimodal-provider-configuration)
 
-To roll back, restore `AI_PROVIDER=groq` and the approved Groq model/secret configuration in an application-only change set. Do not restore tables or replay existing confirmations. Run a conversation, a research request and a draft confirmation smoke. Use `disabled` to preserve manual workflows if neither service is available.
+## Data flow and limits
+
+The API authorizes an exact-format, exact-size upload to the private S3 bucket. The worker checks the upload metadata, makes an ETag-conditional copy, and checks the media signature. Step Functions sends direct jobs immediately back to the worker and waits only for explicitly selected AWS batch jobs. Groq receives only the bytes or extracted text required by the selected stage. No public file URL, raw PDF file, event draft, or additional account context goes to the media endpoints. Provider failures end the job with a stable error code. Each subsequent submission is explicit.
+
+- **Text and event review.** Text input accepts up to 8,000 characters. Media may contribute up to 16,000 characters. Groq returns schema-constrained facts and the worker validates the shape and normalizes each field. Missing or invalid field values become null. Model output cannot call workspace tools. An owner reviews and explicitly saves the edited event.
+- **Images.** JPG and PNG originals up to 2.8 MiB, 4,096 pixels per side and 12 megapixels are eligible for Groq. The shared uploader also supports the native adapter's larger 8 MiB cap. Larger Groq images receive resize instructions. Requests carry one base64 image. [Groq Vision](https://console.groq.com/docs/vision)
+- **PDFs.** At most 20 MiB, 20 total pages and four pages requiring OCR. Selectable text is read in page order. Pages with no selectable letters or numbers render locally at up to 1,440 pixels on the longer side. PNG encoding and a bounded 1,024-pixel retry keep the image payload under the vision limit. A raster invitation with a selectable overlay may require exporting it as a fully scanned PDF or uploading the invitation image. Password-protected, malformed and oversized files are rejected. PDFium is bundled WebAssembly and PNG encoding runs in JavaScript. Neither dependency needs an architecture-specific native binary.
+- **Audio.** Up to 20 MiB. The app accepts WebM and Ogg (Opus or Vorbis, plus Ogg FLAC), WAV, MP3, MP4 and M4A. Browser recording prefers WebM/Opus, then Ogg/Opus or audio MP4. The worker checks container signatures, with codec checks for WebM and Ogg. Groq decodes the audio and detects language. It uses the transcription endpoint to preserve original English, Hindi and mixed-language speech. Planner voice notes use the same configured transcription provider and skip structured extraction. [Groq Speech to Text](https://console.groq.com/docs/speech-to-text)
+- **Timeouts and retention.** Vision and Groq structured inference each have an 18-second request budget. Speech has 30 seconds and research has 22 seconds. The worker timeout is 120 seconds. AWS batch jobs have a 30-minute processing deadline. Direct provider errors, including 429, end the request without another provider call. Step Functions retries transient infrastructure failures up to three times. Cancellation prevents result persistence. Already-sent inference or native AWS batch work can finish. The bucket's lifecycle expires temporary files after one day, and extraction-job records keep their existing one-day TTL. Provider-side data handling follows the Groq organization settings. [Groq rate limits](https://console.groq.com/docs/rate-limits) · [Groq data settings](https://console.groq.com/docs/your-data)
+
+## Change one media provider
+
+1. Confirm AWS account eligibility in Mumbai. Test the actual start and result operations with a scoped role and synthetic staging media after approval. The previous image attempt returned `SubscriptionRequiredException`. A successful Transcribe list did not establish permission to start a transcription job.
+2. Set only the feature's repository variable. Use `IMAGE_EXTRACTION_PROVIDER=textract`, `PDF_EXTRACTION_PROVIDER=textract` or `AUDIO_TRANSCRIPTION_PROVIDER=transcribe`. Set the equivalent worker environment variable during local testing.
+3. The app grants `textract:StartDocumentTextDetection` and `textract:GetDocumentTextDetection` when either image or PDF selects Textract, scoped to the stack region. Transcribe adds the scoped start/result actions and PassRole on the existing Transcribe data role. The role retains the private S3 processing and transcript prefixes. The existing boundary must continue to allow those actions. Verify the actual allowed media, audio codecs and languages before enabling that adapter. [Textract document detection](https://docs.aws.amazon.com/textract/latest/APIReference/API_StartDocumentTextDetection.html) · [Transcribe job start](https://docs.aws.amazon.com/transcribe/latest/APIReference/API_StartTranscriptionJob.html)
+4. Let queued and processing jobs finish before removing a previous provider's IAM grants. Preview and review the application change set. Confirm the S3 bucket, Step Functions workflow, DynamoDB jobs table and API ID keep their physical identities.
+5. Smoke-test the affected mode with an approved identity. For PDF use text and scanned files. For audio test uploaded files and actual browser recordings. Confirm permission errors fail safely, and the edited event reaches the calendar, dashboard, and related features. Revert just the affected variable to its table value in a new reviewed update if needed.
+
+## Change structured extraction or assistant reasoning
+
+1. Choose an approved Converse model or inference profile. For Nova 2 Lite, the base model is `amazon.nova-2-lite-v1:0`. AWS documents `global.amazon.nova-2-lite-v1:0` from Mumbai and US Web Grounding with `us.amazon.nova-2-lite-v1:0` at eligible US endpoints. Verify geography, account entitlement and every destination ARN. [Nova model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html) · [Nova Web Grounding](https://docs.aws.amazon.com/nova/latest/nova2-userguide/web-grounding.html)
+2. Use an authorized operator to retrieve the profile ARN and destination model ARNs. Permit only those ARNs in application `BEDROCK_RESOURCE_ARNS` and bootstrap `AllowedBedrockResourceArns`. For approved grounding also enable bootstrap `AllowBedrockGrounding=true` for the named grounding tool and set `BEDROCK_WEB_GROUNDING=true`. Verify SCPs, endpoint and policy eligibility by invoking the model with a synthetic prompt under scoped staging permissions.
+3. For structured extraction alone, set `EVENT_EXTRACTION_PROVIDER=bedrock` and optionally `EVENT_EXTRACTION_MODEL_ID`. For assistant reasoning and research, set `AI_PROVIDER=bedrock` and `BEDROCK_MODEL_ID`. Either may use `BEDROCK_REGION`. Keep Groq credentials approved as long as any other feature still uses them.
+4. Preview and review the update. Smoke-test schema validation, unavailable and throttled models, event and gift draft confirmations, and public research with citations where enabled. Groq research uses a separate request with `browser_search` and the public query. Draft operations require authenticated confirmation and version checks. [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs) · [Groq Browser Search](https://console.groq.com/docs/tool-use/built-in-tools/browser-search)
+5. Roll back by restoring the previous provider and model variables in a new reviewed application update. Set `disabled` for either reasoning role to preserve manual workflows if its provider is unavailable. Keep existing tables and confirmations in place.

@@ -18,10 +18,10 @@ function getCurrentYear() {
   return new Date().getUTCFullYear();
 }
 
-export default function PlannerPage() {
+export default function PlannerPage({ initialTab, created }) {
   const access = useEventAccess();
   const events = useEvents();
-  const [tab, setTab] = useState("festivals");
+  const [tab, setTab] = useState(initialTab === "events" ? "events" : "festivals");
   const currentYear = useSyncExternalStore(subscribeToYear, getCurrentYear, () => null);
   const [selectedYear, setYear] = useState(null);
   const year = selectedYear ?? currentYear;
@@ -31,10 +31,10 @@ export default function PlannerPage() {
   const conflicts = new Set(eventConflicts(events.data ?? []).flat());
 
   return <div className="grid gap-5">
-    <h1 className="text-2xl font-semibold">Event planning</h1>
+    <h1 className="text-2xl font-semibold">Event Planning and Management</h1>
     <div className="flex flex-wrap gap-2" aria-label="Planning views">
-      <Button aria-pressed={tab === "festivals"} variant={tab === "festivals" ? "primary" : "secondary"} onClick={() => setTab("festivals")}>Fixed festivals and celebrations</Button>
-      <Button aria-pressed={tab === "events"} variant={tab === "events" ? "primary" : "secondary"} onClick={() => setTab("events")}>My created events</Button>
+      <Button aria-pressed={tab === "festivals"} variant={tab === "festivals" ? "primary" : "secondary"} onClick={() => setTab("festivals")}>Seasonal Celebrations</Button>
+      <Button aria-pressed={tab === "events"} variant={tab === "events" ? "primary" : "secondary"} onClick={() => setTab("events")}>My Events{events.data ? " (" + events.data.length + ")" : ""}</Button>
     </div>
     {tab === "festivals" && year === null && <p role="status">Loading festival dates…</p>}
     {tab === "festivals" && year !== null && <Card className="jm-panel">
@@ -61,8 +61,9 @@ export default function PlannerPage() {
         {groupByDate(events.data ?? []).map(([date, items]) => <Card key={date} className="jm-panel">
           <h2 className="font-semibold">{formatDate(date)} · {items.filter(({ status }) => status !== "cancelled").length} scheduled</h2>
           <ul className="divide-y divide-[var(--jm-line)]">
-            {items.map((event) => <li key={event.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <div><strong>{event.name}</strong><p className="jm-muted">{event.startTime} · {event.category} · {event.status}{conflicts.has(event.id) && " · Time conflict"}</p></div>
+            {items.map((event) => <li key={event.id} id={"event-" + event.id}
+              className={"flex scroll-mt-24 flex-wrap items-center justify-between gap-2 py-2" + (event.id === created ? " rounded-md bg-primary/10 px-3" : "")}>
+              <div><strong>{event.name}</strong>{event.id === created && <p role="status">Event created</p>}<p className="jm-muted">{event.startTime} · {event.category} · {event.status}{conflicts.has(event.id) && " · Time conflict"}</p></div>
               <Button href={"/dashboard/planner/" + event.id}>Open plan</Button>
             </li>)}
           </ul>

@@ -35,6 +35,7 @@ export function useEventMutation(mutationFn) {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["events"] }),
         client.invalidateQueries({ queryKey: ["dashboard"] }),
+        client.invalidateQueries({ queryKey: ["calendar"] }),
         client.invalidateQueries({ queryKey: ["gifts"] }),
         client.invalidateQueries({ queryKey: ["reminders"] }),
         client.invalidateQueries({ queryKey: ["notifications"] }),

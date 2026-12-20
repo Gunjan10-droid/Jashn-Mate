@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
@@ -14,7 +14,7 @@ const types = {
   pdf: { "application/pdf": "pdf" },
   audio: {
     "audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav",
-    "audio/x-wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav", "audio/mpeg": "mp3", "audio/mp4": "mp4", "audio/x-m4a": "mp4",
+    "audio/x-wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav", "audio/mpeg": "mp3", "audio/mp4": "mp4", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
   },
 };
 const limits = { image: 8 * 1024 ** 2, pdf: 20 * 1024 ** 2, audio: 20 * 1024 ** 2 };
@@ -28,6 +28,9 @@ const startSchema = z.discriminatedUnion("sourceType", [
   z.strictObject({ sourceType: z.enum(["audio", "image", "pdf"]), uploadId: z.uuid(), purpose: z.literal("notes").optional() })
     .refine((input) => !input.purpose || input.sourceType === "audio"),
 ]);
+
+const digest = (value) => createHash("sha256").update(value).digest("hex");
+const workflowName = (userId, id) => digest(JSON.stringify([userId, id]));
 
 async function reserveUpload(userId, input) {
   const { sourceType, contentType, size } = input;
@@ -43,7 +46,7 @@ async function reserveUpload(userId, input) {
     Conditions: [["eq", "$Content-Type", contentType], ["content-length-range", size, size]],
   });
   await putJob({
-    userId, id, sourceType, contentType, size, extension, key,
+    userId, id, sourceType, contentType, size, extension, key, executionName: workflowName(userId, id),
     status: "awaiting_upload", reservationUntil: Date.now() + 10 * 60_000, expiresAt: retention(),
   });
   return success({ id, ...upload }, 201);
@@ -52,8 +55,10 @@ async function reserveUpload(userId, input) {
 async function start(userId, request) {
   let job;
   if (request.sourceType === "text") {
+    const id = request.requestId ?? randomUUID();
+    const textDigest = digest(request.text);
     job = {
-      userId, id: request.requestId ?? randomUUID(), sourceType: "text", text: request.text,
+      userId, id, sourceType: "text", text: request.text, textDigest, executionName: workflowName(userId, id),
       status: "queued", deadlineAt: deadline(), expiresAt: retention(),
     };
     try {
@@ -61,7 +66,7 @@ async function start(userId, request) {
     } catch (error) {
       if (error.name !== "ConditionalCheckFailedException" || !request.requestId) throw error;
       job = await readJob(userId, request.requestId);
-      if (job.sourceType !== "text" || (job.text && job.text !== request.text)) {
+      if (job.sourceType !== "text" || (job.textDigest ? job.textDigest !== textDigest : job.text && job.text !== request.text)) {
         throw new HttpError(409, "JOB_REQUEST_MISMATCH", "Start a new request for this invitation.");
       }
     }
@@ -78,14 +83,14 @@ async function start(userId, request) {
     }
   }
 
-  if (request.purpose && job.purpose !== request.purpose) {
+  if (request.sourceType === "audio" && job.purpose !== request.purpose) {
     throw new HttpError(409, "JOB_PURPOSE_MISMATCH", "Upload the recording again to start a transcription.");
   }
   if (job.status === "queued" && job.deadlineAt > Date.now()) {
     try {
       await workflows.send(new StartExecutionCommand({
         stateMachineArn: process.env.EXTRACTION_WORKFLOW,
-        name: job.id,
+        name: job.executionName ?? job.id,
         input: JSON.stringify({ userId, id: job.id }),
       }));
     } catch (error) {
@@ -93,6 +98,15 @@ async function start(userId, request) {
     }
   }
   return success(publicJob(job), 202);
+}
+
+async function cancel(userId, id) {
+  let job = await readJob(userId, id);
+  // The worker may transition from queued to processing between the read and the write.
+  for (let attempt = 0; attempt < 2 && ["awaiting_upload", "queued", "processing"].includes(job.status); attempt++) {
+    job = await updateJob(userId, id, { status: "cancelled" }, job.status, true);
+  }
+  return success(publicJob(job));
 }
 
 export const handler = authenticated(async (request, userId) => {
@@ -105,6 +119,8 @@ export const handler = authenticated(async (request, userId) => {
       const id = validate(z.uuid(), request.pathParameters?.jobId);
       return success(publicJob(await readJob(userId, id)));
     }
+    case "DELETE /events/extract/{jobId}":
+      return cancel(userId, validate(z.uuid(), request.pathParameters?.jobId));
     default:
       throw new HttpError(404, "ROUTE_NOT_FOUND", "This route was not found.");
   }

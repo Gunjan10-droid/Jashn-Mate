@@ -30,8 +30,14 @@ export function giftCutoff(event, gifts, now) {
   return cutoffs.length && Math.max(...cutoffs) > now ? Math.max(...cutoffs) : null;
 }
 
-export function reminderDue(row, event, gifts, now = Date.now()) {
+export function reminderDue(row, event, gifts, now = Date.now(), preferences = {}) {
   if (!row.enabled || !active(event)) return null;
+  if (row.type === "event" && (preferences.eventReminders === false
+      || (row.preset === "day" && /^(festival-)?pre-day-/.test(row.id) && preferences.dayBefore === false)
+      || (row.preset === "event-day" && /^(festival-)?event-day-/.test(row.id) && preferences.eventDay === false))) return null;
+  if (row.type === "gift" && preferences.giftReminders === false) return null;
+  if (row.festivalKey && row.type !== "gift" && !event.startTime) return null;
+  if (row.type === "departure" && preferences.departureReminders === false) return null;
   const start = Date.parse(event.startsAt);
   if (!Number.isFinite(start) || start <= now) return null;
   if (row.type === "gift") {
@@ -39,17 +45,20 @@ export function reminderDue(row, event, gifts, now = Date.now()) {
     if (!cutoff) return null;
     const today = localDay(now, event.timeZone);
     const todayAt = Date.parse(eventInstant(today, row.dailyTime, event.timeZone) ?? "");
-    const tomorrowAt = Date.parse(eventInstant(shift(today, 1), row.dailyTime, event.timeZone) ?? "");
-    const last = Date.parse(row.lastSentAt ?? "");
+    const frequency = preferences.giftFrequencyDays ?? 1;
+    const last = Date.parse(row.lastSentOccurrence ?? row.lastSentAt ?? "");
+    const eligibleDay = Number.isFinite(last) ? shift(localDay(last, event.timeZone), frequency) : today;
+    const laterDay = [shift(today, 1), eligibleDay].sort().at(-1);
+    const laterAt = Date.parse(eventInstant(laterDay, row.dailyTime, event.timeZone) ?? "");
     const existing = Date.parse(row.scheduledFor ?? "");
-    const next = (existing <= now && (!Number.isFinite(last) || existing > last) && localDay(existing, event.timeZone) === today && existing === todayAt)
-      || (todayAt >= now && (!Number.isFinite(last) || todayAt > last)) ? todayAt : tomorrowAt;
+    const dueToday = eligibleDay <= today && (todayAt >= now || (existing === todayAt && existing <= now));
+    const next = dueToday ? todayAt : laterAt;
     return next < cutoff ? next : null;
   }
   let next;
   if (row.type === "departure") {
     if (event.plan?.attendanceStatus === "skipping" || event.plan?.attendanceStatus === "attended") return null;
-    next = Date.parse(departureInstant(event) ?? "") - (row.departureMinutes ?? 10) * minute;
+    next = Date.parse(departureInstant(event) ?? "") - (preferences.departureMinutes ?? row.departureMinutes ?? 10) * minute;
   } else if (row.preset === "custom") {
     next = Date.parse(eventInstant(row.customDate, row.customTime, event.timeZone) ?? "");
   } else if (row.preset === "event-day") {
@@ -68,16 +77,16 @@ export function reminderDue(row, event, gifts, now = Date.now()) {
   return next;
 }
 
-export function scheduled(row, event, gifts, now) {
-  const next = reminderDue(row, event, gifts, now);
+export function scheduled(row, event, gifts, now, preferences) {
+  const next = reminderDue(row, event, gifts, now, preferences);
   return { ...row, scheduledFor: next === null ? null : new Date(next).toISOString(),
     ...(next === null ? { dueBucket: undefined, dueAt: undefined } : { dueBucket: "REMINDER", dueAt: next }),
   };
 }
 
-export function reminderMessage(row, event) {
+export function reminderMessage(row, event, preferences = {}) {
   if (row.type === "gift") return "A gift purchase is still pending for " + event.name + ".";
-  if (row.type === "departure") return "Leave for " + event.name + " in about " + (row.departureMinutes ?? 10) + " minutes.";
+  if (row.type === "departure") return "Leave for " + event.name + " in about " + (preferences.departureMinutes ?? row.departureMinutes ?? 10) + " minutes.";
   return "Upcoming event: " + event.name + ".";
 }
 

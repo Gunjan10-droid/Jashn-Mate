@@ -16,7 +16,7 @@ export function useWorkspaceMutation(change, keys) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: change,
-    onSuccess: () => Promise.all([...keys, ["dashboard"]].map((key) =>
+    onSuccess: () => Promise.all((keys.some(([scope]) => scope === "dashboard") ? keys : [...keys, ["dashboard"]]).map((key) =>
       client.invalidateQueries({ queryKey: key }))),
   });
 }

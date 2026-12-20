@@ -5,7 +5,8 @@ import { eventInstant } from "../shared/travel.mjs";
 import { idSchema } from "../shared/workspace-schema.mjs";
 import { defaultReminder, scheduled } from "../shared/reminder-rules.mjs";
 import { deleteRecord, listRecords, publicRecord, readRecord, saveRecord } from "../shared/workspace.mjs";
-import { eventItem, giftsFor, reminderKey, reminderView } from "./reconcile.mjs";
+import { readPreferences } from "../profile/handler.mjs";
+import { eventItem, festivalReminderContext, giftsFor, reminderKey, reminderView } from "./reconcile.mjs";
 
 const config = z.strictObject({
   enabled: z.boolean(),
@@ -15,7 +16,7 @@ const config = z.strictObject({
   dailyTime: z.iso.time({ precision: -1 }),
   email: z.boolean(),
 });
-const ruleId = z.string().regex(/^(?:(?:gift|departure|pre-day|event-day)-)?[0-9a-f-]{36}$/i);
+const ruleId = z.string().regex(/^(?:(?:(?:gift|departure|pre-day|event-day)-)?[0-9a-f-]{36}|festival-(?:gift|departure|pre-day|event-day)-FESTIVAL#[0-9]{4}#[a-z0-9-]{1,80})$/i);
 const version = z.int().positive();
 const allowEmail = Boolean(process.env.NOTIFICATION_FROM && process.env.COGNITO_USERINFO_ORIGIN);
 
@@ -35,7 +36,9 @@ async function emailFor(request, userId) {
 }
 
 async function save(request, userId, old, settings, expected) {
-  const event = await eventItem(userId, old.eventId);
+  const [event, gifts, preferences] = old.festivalKey
+    ? await festivalReminderContext(userId, old.festivalKey).then((context) => [context.event, context.gifts, context.preferences])
+    : await Promise.all([eventItem(userId, old.eventId), giftsFor(userId, old.eventId), readPreferences(userId)]);
   if (!event) throw new HttpError(404, "EVENT_NOT_FOUND", "This event was not found.");
   if (old.type === "event" && settings.enabled && settings.preset === "custom") {
     const time = settings.customDate && settings.customTime && eventInstant(settings.customDate, settings.customTime, event.timeZone);
@@ -44,8 +47,8 @@ async function save(request, userId, old, settings, expected) {
     }
   }
   const emailAddress = settings.email ? (old.emailAddress || await emailFor(request, userId)) : undefined;
-  const item = scheduled({ ...old, ...settings, deleted: false, emailAddress }, event, await giftsFor(userId, event.id), Date.now());
-  return saveRecord(userId, reminderKey(old.id), item, expected, event.id);
+  const item = scheduled({ ...old, ...settings, deleted: false, emailAddress }, event, gifts, Date.now(), preferences);
+  return saveRecord(userId, reminderKey(old.id), item, expected, old.eventId);
 }
 
 export const handler = authenticated(async (request, userId) => {

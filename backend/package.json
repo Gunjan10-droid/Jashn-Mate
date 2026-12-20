@@ -18,6 +18,8 @@
     "@aws-sdk/client-transcribe": "^3.900.0",
     "@aws-sdk/lib-dynamodb": "^3.900.0",
     "@aws-sdk/s3-presigned-post": "^3.900.0",
+    "@hyzyla/pdfium": "3.0.1",
+    "pngjs": "7.0.0",
     "zod": "^4.6.7"
   },
   "scripts": {

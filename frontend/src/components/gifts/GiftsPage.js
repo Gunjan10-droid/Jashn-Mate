@@ -12,7 +12,7 @@ import Field from "@/components/workspace/Field";
 import AssistantAction from "@/components/workspace/AssistantAction";
 import { EventAccessNotice, EventError } from "@/components/events/EventStates";
 
-const initial = { name: "", category: "", plannedBudget: null, actualAmount: null, preference: "undecided",
+const initial = { name: "", recipient: "", category: "", plannedBudget: null, actualAmount: null, preference: "undecided",
   store: "", deadline: null, reminderEnabled: true, status: "not-decided", notes: "" };
 const statuses = { "not-decided": "Not decided", planned: "Planned", purchased: "Purchased", delivered: "Delivered" };
 const cost = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
@@ -20,7 +20,7 @@ const purchased = (gift) => ["purchased", "delivered"].includes(gift.status);
 const giftData = (value) => Object.fromEntries(Object.keys(initial).map((key) => [key, value[key] ?? initial[key]]));
 
 function GiftEditor({ event, gift, onClose, reload }) {
-  const [draft, setDraft] = useState(() => giftData(gift ?? initial));
+  const [draft, setDraft] = useState(() => giftData(gift ?? { ...initial, recipient: event.hostName ?? "" }));
   const [deleting, setDeleting] = useState(false);
   const requestId = useRef(null);
   const [validation, setValidation] = useState("");
@@ -48,6 +48,7 @@ function GiftEditor({ event, gift, onClose, reload }) {
     <div className="mb-3"><AssistantAction kind="gift" target={gift?.id ?? event.id} eventId={event.id} festival={event.festivalId ? event : null} /></div>
     <form className="grid gap-3" onSubmit={save}>
       <fieldset className="grid gap-3" disabled={mutation.isPending}>
+        <Field label="Recipient" maxLength={160} value={draft.recipient} onChange={(e) => set("recipient", e.target.value)} />
         <Field label="Selected gift" maxLength={160} value={draft.name} onChange={(e) => set("name", e.target.value)} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Category" maxLength={160} value={draft.category} onChange={(e) => set("category", e.target.value)} />
@@ -65,6 +66,7 @@ function GiftEditor({ event, gift, onClose, reload }) {
         </div>
         <label className="flex gap-2"><input type="checkbox" checked={draft.reminderEnabled}
           onChange={(event) => set("reminderEnabled", event.target.checked)} />Enable purchase reminders</label>
+        <Button href="/dashboard/reminders#reminder-preferences">Reminder preferences</Button>
         <Field as="textarea" label="Notes" rows={3} maxLength={3000} value={draft.notes} onChange={(e) => set("notes", e.target.value)} />
         {validation && <p role="alert" className="jm-error">{validation}</p>}
         <EventError error={mutation.error} reload={mutation.error?.status === 409 ? reload : undefined} />
@@ -80,7 +82,7 @@ function GiftEditor({ event, gift, onClose, reload }) {
   </Modal>;
 }
 
-export default function GiftsPage() {
+export default function GiftsPage({ target }) {
   const access = useEventAccess();
   const events = useEvents();
   const gifts = useWorkspaceQuery(["gifts"], "/gifts");
@@ -89,12 +91,14 @@ export default function GiftsPage() {
   const records = gifts.data ?? [];
   const visible = [...(events.data ?? []), ...(festivals.data ?? [])].filter(({ id, giftRequired, status }) => (giftRequired && status !== "cancelled")
     || records.some((gift) => (gift.eventId ?? gift.festivalKey) === id));
+  const selected = typeof target === "string" ? visible.filter(({ id }) => id === target) : visible;
   const byEvent = (id) => records.filter((gift) => (gift.eventId ?? gift.festivalKey) === id);
   const pending = visible.filter(({ giftRequired, status }) => giftRequired && status === "planned")
     .reduce((count, event) => count + (byEvent(event.id).length ? byEvent(event.id).filter((gift) => !purchased(gift)).length : 1), 0);
 
   return <div className="grid gap-5">
-    <h1 className="text-2xl font-semibold">Gift management</h1>
+    <h1 className="text-2xl font-semibold">Gift Planning and Management</h1>
+    {target && <div><Button href="/dashboard/gifts">All gifts</Button></div>}
     {!access.ready ? <EventAccessNotice {...access} /> : <>
       {(events.isLoading || gifts.isLoading) && <p role="status">Loading gifts…</p>}
       <EventError error={events.error ?? gifts.error ?? festivals.error} reload={() => { events.refetch(); gifts.refetch(); if (access.connected) festivals.refetch(); }} />
@@ -104,14 +108,18 @@ export default function GiftsPage() {
           <p>{cost.format(records.reduce((sum, gift) => sum + (gift.plannedBudget ?? 0), 0))} planned · {cost.format(records.reduce((sum, gift) => sum + (gift.actualAmount ?? 0), 0))} spent · {pending} pending</p>
         </Card>
         {!visible.length && <p>No gifts yet. Set a gift requirement in an event plan.</p>}
-        {visible.map((event) => <Card key={event.id} className="jm-panel">
+        {target && !selected.length && !festivals.isLoading && <p>No eligible gift workspace was found for this selection.</p>}
+        {selected.map((event) => <Card key={event.id} className="jm-panel">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div><h2 className="font-semibold">{event.name}</h2><p className="jm-muted">{formatDate(event.date)} · {event.hostName || "Recipient unspecified"}{event.relationship && " · " + event.relationship}</p></div>
-            {event.giftRequired && event.status !== "cancelled" && <Button onClick={() => setEditing({ event })}>Add gift</Button>}
+            {event.giftRequired && event.status !== "cancelled" && <div className="flex flex-wrap gap-2">
+              <Button onClick={() => setEditing({ event })}>Add gift</Button>
+              <AssistantAction kind="gift" target={event.id} eventId={event.id} festival={event.festivalId ? event : null} />
+            </div>}
           </div>
           <ul className="mt-2 divide-y divide-[var(--jm-line)]">
             {byEvent(event.id).map((gift) => <li className="flex flex-wrap items-center justify-between gap-2 py-2" key={gift.id}>
-              <div><strong>{gift.name || "Gift undecided"}</strong><p className="jm-muted">{[gift.category, statuses[gift.status],
+              <div><strong>{gift.name || "Gift undecided"}</strong><p className="jm-muted">{[gift.recipient, gift.category, statuses[gift.status],
                 gift.deadline && "Due " + formatDate(gift.deadline)].filter(Boolean).join(" · ")}</p>
                 <p className="jm-muted">{[gift.store, gift.preference !== "undecided" && gift.preference,
                   gift.plannedBudget !== null && cost.format(gift.plannedBudget) + " planned",
