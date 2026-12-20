@@ -38,6 +38,7 @@ export default function InvitationInput({ access, onApply }) {
   const [jobId, setJobId] = useState(null);
   const [uploadId, setUploadId] = useState(null);
   const task = useRef(null);
+  const textAttempt = useRef(null);
   const previews = useRef(new Map());
   const picker = useRef(null);
 
@@ -122,7 +123,11 @@ export default function InvitationInput({ access, onApply }) {
     task.current = controller;
 
     try {
-      let input = { sourceType: method, text: text.trim() };
+      const description = text.trim();
+      if (method === "text" && textAttempt.current?.description !== description) {
+        textAttempt.current = { description, id: crypto.randomUUID() };
+      }
+      let input = { sourceType: method, text: description, requestId: textAttempt.current?.id };
       if (method !== "text") {
         setProgress(uploadId ? "Starting extraction…" : "Uploading invitation…");
         const uploaded = uploadId ?? await uploadInvitation(method, file, controller.signal);
@@ -134,6 +139,7 @@ export default function InvitationInput({ access, onApply }) {
       const result = await startExtraction(input, controller.signal);
       controller.signal.throwIfAborted();
       setJobId(result.id);
+      textAttempt.current = null;
       setUploadId(null);
     } catch (failure) {
       if (!controller.signal.aborted) {

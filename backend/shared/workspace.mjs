@@ -27,24 +27,25 @@ export async function listRecords(userId, prefix, limit) {
   return rows;
 }
 
-function versionGuard(version) {
+export function versionGuard(version) {
   return version
     ? { ConditionExpression: "#v = :v", ExpressionAttributeNames: { "#v": "version" }, ExpressionAttributeValues: { ":v": version } }
     : { ConditionExpression: "attribute_not_exists(sk)" };
 }
 
-export async function saveRecord(userId, sk, data, version = 0, eventId) {
+export async function saveRecord(userId, sk, data, version = 0, eventId, confirmation = []) {
   const item = { ...data, ...workspaceKey(userId, sk), version: version + 1 };
   const write = { TableName: table, Item: item, ...versionGuard(version) };
   try {
-    if (eventId) {
+    if (eventId || confirmation.length) {
       await database.send(new TransactWriteCommand({
         TransactItems: [
-          { ConditionCheck: {
+          ...(eventId ? [{ ConditionCheck: {
             TableName: process.env.EVENTS_TABLE, Key: { userId, sk: "EVENT#" + eventId },
             ConditionExpression: "attribute_exists(sk)",
-          } },
+          } }] : []),
           { Put: write },
+          ...confirmation,
         ],
       }));
     } else {
@@ -55,7 +56,7 @@ export async function saveRecord(userId, sk, data, version = 0, eventId) {
       throw new HttpError(404, "EVENT_NOT_FOUND", "This event was not found.");
     }
     if (error.name === "ConditionalCheckFailedException"
-      || error.CancellationReasons?.[1]?.Code === "ConditionalCheckFailed") {
+      || error.CancellationReasons?.some(({ Code }) => Code === "ConditionalCheckFailed")) {
       throw new HttpError(409, "VERSION_CONFLICT", "This record changed. Reload and try again.");
     }
     throw error;

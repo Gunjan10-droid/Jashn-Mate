@@ -57,7 +57,7 @@ function schedule(fields) {
   return { startsAt, endsAt };
 }
 
-async function change(userId, event, type, previousVersion) {
+async function change(userId, event, type, previousVersion, confirmation = []) {
   const occurredAt = new Date().toISOString();
   const id = randomUUID();
   const activity = {
@@ -77,11 +77,11 @@ async function change(userId, event, type, previousVersion) {
 
   try {
     await database.send(new TransactWriteCommand({
-      TransactItems: [eventWrite, { Put: { TableName: table, Item: activity } }],
+      TransactItems: [eventWrite, { Put: { TableName: table, Item: activity } }, ...confirmation],
     }));
   } catch (error) {
     if (error.name === "TransactionCanceledException"
-      && error.CancellationReasons?.[0]?.Code === "ConditionalCheckFailed") {
+      && error.CancellationReasons?.some(({ Code }) => Code === "ConditionalCheckFailed")) {
       throw new HttpError(409, "EVENT_CONFLICT", "This event changed. Reload it and try again.");
     }
     throw error;
@@ -103,7 +103,7 @@ export async function insertEvent(userId, { event, requestId, sourceType }) {
   }
 }
 
-export async function updateEvent(userId, id, { event, status, plan, giftRequired, version }) {
+export async function updateEvent(userId, id, { event, status, plan, giftRequired, version }, confirmation) {
   const current = await requireEvent(userId, id);
   if (current.version !== version) {
     throw new HttpError(409, "EVENT_CONFLICT", "This event changed. Reload it and try again.");
@@ -123,10 +123,18 @@ export async function updateEvent(userId, id, { event, status, plan, giftRequire
   if (updated.plan?.attendanceTime && !eventInstant(updated.date, updated.plan.attendanceTime, updated.timeZone)) {
     throw new HttpError(422, "INVALID_ATTENDANCE_TIME", "The plan’s attendance time does not exist on this date in the event time zone.");
   }
+  if (updated.plan?.departureTime) {
+    const departure = eventInstant(updated.date, updated.plan.departureTime, updated.timeZone);
+    const attendance = updated.plan.attendanceTime
+      ? eventInstant(updated.date, updated.plan.attendanceTime, updated.timeZone) : updated.startsAt;
+    if (!departure || departure >= attendance) {
+      throw new HttpError(422, "INVALID_DEPARTURE_TIME", "Choose a valid time before attendance in the event time zone.");
+    }
+  }
   const type = plan ? (current.plan ? "plan.updated" : "plan.created")
     : status === "completed" && current.status !== "completed" ? "event.completed"
     : status === "cancelled" && current.status !== "cancelled" ? "event.cancelled" : "event.updated";
-  await change(userId, updated, type, version);
+  await change(userId, updated, type, version, confirmation);
   return updated;
 }
 

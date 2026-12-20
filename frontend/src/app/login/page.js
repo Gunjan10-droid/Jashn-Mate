@@ -1,8 +1,23 @@
 "use client";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { signIn, signUp } from "@/lib/auth";
+import { localDemoEnabled, signIn, signUp } from "@/lib/auth";
+
+function GoogleLogin() {
+  const params = useSearchParams();
+  const error = params.get("error");
+  return (
+    <div className="rounded-2xl bg-surface p-6">
+      <h1 className="text-2xl font-bold">Sign in</h1>
+      <a className="mt-4 block rounded-full bg-primary px-6 py-3 font-medium"
+        href={"/api/session/login?next=" + encodeURIComponent(params.get("next") ?? "/dashboard")}>
+        Continue with Google
+      </a>
+      {error && <p role="alert" className="mt-3 text-sm">Google sign-in could not finish. Check the account configuration or try again.</p>}
+    </div>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -24,7 +39,8 @@ export default function LoginPage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center p-6">
       <Link href="/" className="mb-6 text-2xl font-bold">Jashn Mate</Link>
-      <form onSubmit={submit} className="rounded-2xl bg-surface p-6">
+      <Suspense fallback={<p role="status">Loading sign-in…</p>}><GoogleLogin /></Suspense>
+      {localDemoEnabled && <form onSubmit={submit} className="rounded-2xl bg-surface p-6">
         <h1 className="text-2xl font-bold">{isSignup ? "Create your account" : "Sign in"}</h1>
         <p className="mt-1 text-sm text-muted">Demo login for now. Any valid email works.</p>
         {isSignup && (
@@ -48,7 +64,7 @@ export default function LoginPage() {
             {isSignup ? "Sign in instead" : "Create an account"}
           </button>
         </p>
-      </form>
+      </form>}
     </main>
   );
 }

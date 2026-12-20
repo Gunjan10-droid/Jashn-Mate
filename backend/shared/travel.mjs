@@ -16,6 +16,7 @@ export function attendanceInstant(event) {
 }
 
 export function departureInstant(event, minutes = event.plan?.routeMinutes, buffer = event.plan?.bufferMinutes ?? 15) {
+  if (event.plan?.departureTime) return eventInstant(event.date, event.plan.departureTime, event.timeZone);
   const attendance = attendanceInstant(event);
   if (!attendance || !Number.isFinite(minutes)) return null;
   return new Date(Date.parse(attendance) - (minutes + buffer) * 60_000).toISOString();
@@ -39,4 +40,29 @@ export function distanceMetres(a, b) {
 
 export function isArrival(point, destination, accuracy) {
   return accuracy > 0 && accuracy <= 50 && distanceMetres(point, destination) + accuracy <= 120;
+}
+
+export function routeProgress(line, position) {
+  const lonScale = Math.cos(position[1] * Math.PI / 180);
+  let total = 0;
+  let traveled = 0;
+  let distanceFromLine = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const start = line[i - 1];
+    const end = line[i];
+    const dx = (end[0] - start[0]) * lonScale;
+    const dy = end[1] - start[1];
+    const length = distanceMetres(start, end);
+    if (length === 0) continue;
+    const projection = ((position[0] - start[0]) * lonScale * dx + (position[1] - start[1]) * dy) / (dx * dx + dy * dy);
+    const t = Math.max(0, Math.min(1, projection));
+    const nearest = [start[0] + t * (end[0] - start[0]), start[1] + t * dy];
+    const distance = distanceMetres(nearest, position);
+    if (distance < distanceFromLine) {
+      distanceFromLine = distance;
+      traveled = total + t * length;
+    }
+    total += length;
+  }
+  return { fraction: total ? traveled / total : 0, distanceFromLine };
 }

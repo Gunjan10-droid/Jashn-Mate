@@ -9,6 +9,7 @@ export const idSchema = z.uuid();
 export const coordinates = z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]);
 export const travelMode = z.enum(["Car", "Pedestrian", "Scooter", "Truck"]);
 export const travelFields = {
+  departureTime: z.iso.time({ precision: -1 }).nullable().optional(),
   pickup: address.optional(),
   destination: address.optional(),
   travelMode: travelMode.optional(),
@@ -31,4 +32,5 @@ export const festivalPlanSchema = z.strictObject({
   destinations: z.array(address.min(1)).max(12),
   budget: money,
   status: z.enum(["draft", "planned", "completed"]),
+  giftRequired: z.boolean().optional(),
 });

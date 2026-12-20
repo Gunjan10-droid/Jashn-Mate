@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { themes, autoTheme, daysUntil } from "@/lib/themes";
 import Backdrop from "@/components/Backdrop";
@@ -19,18 +19,21 @@ const steps = [
 
 const panel = "rounded-2xl border border-white/10 bg-black/40 backdrop-blur-md";
 
+function subscribeToCalendar(callback) {
+  window.addEventListener("focus", callback);
+  return () => window.removeEventListener("focus", callback);
+}
+
+function getDay() {
+  return new Date().toDateString();
+}
+
 export default function Landing() {
-  const [id, setId] = useState("christmas");
-  const [days, setDays] = useState(null);
-
-  // Dates are read after the page loads so the server and browser always agree.
-  useEffect(() => { setId(autoTheme()); }, []);
-  useEffect(() => {
-    const d = themes[id].date;
-    setDays(d ? daysUntil(d[0], d[1]) : null);
-  }, [id]);
-
+  const [selected, setId] = useState(null);
+  const today = useSyncExternalStore(subscribeToCalendar, getDay, () => null);
+  const id = selected ?? (today ? autoTheme() : "christmas");
   const t = themes[id];
+  const days = today && t.date ? daysUntil(t.date[0], t.date[1]) : null;
   const solid = "rounded-full px-6 py-3 font-medium bg-[var(--accent)] text-[var(--on)]";
   const outline = "rounded-full border border-white/60 px-6 py-3 text-white";
 

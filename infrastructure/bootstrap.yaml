@@ -12,8 +12,17 @@ Parameters:
     Default: ''
     AllowedPattern: '[a-z0-9]*'
     Description: Existing application ApiId. Leave empty only while bootstrapping a new HTTP API.
+  AllowedGroqSecretArn:
+    Type: String
+    Default: 'arn:aws:secretsmanager:ap-south-1:000000000000:secret:not-configured'
+    AllowedPattern: 'arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+'
+  AllowBedrockGrounding:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   AllowedBedrockResourceArns:
     Type: CommaDelimitedList
+    Default: 'arn:aws:bedrock:ap-south-1::foundation-model/not-configured'
     AllowedPattern: 'arn:aws:bedrock:[a-z0-9-]+:([0-9]{12})?:(foundation-model|inference-profile|application-inference-profile|provisioned-model|custom-model-deployment)/[A-Za-z0-9_.:/-]+'
     Description: Exact approved Bedrock model and inference profile ARNs. Include destination model ARNs if required.
   AllowedSesIdentityArn:
@@ -28,6 +37,9 @@ Parameters:
     Description: Optional verified sender address
 
 Conditions:
+  HasGroqSecret: !Not [!Equals [!Ref AllowedGroqSecretArn, 'arn:aws:secretsmanager:ap-south-1:000000000000:secret:not-configured']]
+  HasBedrockResources: !Not [!Equals [!Join ['', !Ref AllowedBedrockResourceArns], 'arn:aws:bedrock:ap-south-1::foundation-model/not-configured']]
+  GroundingApproved: !Equals [!Ref AllowBedrockGrounding, 'true']
   CreateGitHubProvider: !Equals [!Ref ProvisionGitHubOidcProvider, 'true']
   HasApplicationApiId: !Not [!Equals [!Ref ApplicationApiId, '']]
   AllowSes: !And
@@ -132,10 +144,27 @@ Resources:
             Resource:
               - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-ExtractionWorker-*'
               - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-NotificationDispatch-*'
-          - Sid: InvokeApprovedBedrockModels
-            Effect: Allow
-            Action: bedrock:InvokeModel
-            Resource: !Ref AllowedBedrockResourceArns
+          - !If
+            - HasBedrockResources
+            - Sid: InvokeApprovedBedrockModels
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: !Ref AllowedBedrockResourceArns
+            - !Ref 'AWS::NoValue'
+          - !If
+            - HasGroqSecret
+            - Sid: ReadApprovedGroqCredential
+              Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref AllowedGroqSecretArn
+            - !Ref 'AWS::NoValue'
+          - !If
+            - GroundingApproved
+            - Sid: InvokeNovaGrounding
+              Effect: Allow
+              Action: bedrock:InvokeTool
+              Resource: !Sub 'arn:${AWS::Partition}:bedrock::${AWS::AccountId}:system-tool/amazon.nova_grounding'
+            - !Ref 'AWS::NoValue'
           - Sid: TextractAndTranscriptionStatus
             Effect: Allow
             Action: [textract:StartDocumentTextDetection, textract:GetDocumentTextDetection, transcribe:GetTranscriptionJob]
@@ -276,6 +305,8 @@ Resources:
                 Action: [iam:CreateRole, iam:PutRolePermissionsBoundary]
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-EventsFunctionRole'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-AssistantFunctionRole'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ProfileFunctionRole'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-PlannerFunctionRole'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractFunctionRole'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractionWorkerRole'
@@ -305,6 +336,8 @@ Resources:
                 Action: iam:PassRole
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-EventsFunctionRole'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-AssistantFunctionRole'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ProfileFunctionRole'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-PlannerFunctionRole'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractFunctionRole'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractionWorkerRole'

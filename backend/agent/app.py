@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 import base64
+import os
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -16,6 +18,7 @@ from festi_agent.utils import human_dt, iso, now_in
 
 settings = get_settings()
 agent = FestiAgent(settings)
+verified_subject: ContextVar[str | None] = ContextVar("verified_agent_subject", default=None)
 
 app = FastAPI(
     title="FestiSync AI Agent",
@@ -42,6 +45,8 @@ async def cognito_auth_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/agent"):
         if settings.cognito_enabled:
+            if path.startswith("/agent/aws/"):
+                return JSONResponse(status_code=404, content={"error": "not_found"})
             header = request.headers.get("authorization") or request.headers.get("Authorization") or ""
             try:
                 claims = CognitoAuthenticator(settings).verify(header)
@@ -52,12 +57,32 @@ async def cognito_auth_middleware(request: Request, call_next):
                     headers={"WWW-Authenticate": "Bearer"},
                 )
             request.state.cognito_claims = claims
-        elif settings.cognito_required:
+            token = verified_subject.set(claims["sub"])
+            try:
+                return await call_next(request)
+            finally:
+                verified_subject.reset(token)
+        elif settings.cognito_required or not settings.local_demo or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
             return JSONResponse(
                 status_code=503,
                 content={"ok": False, "error": "cognito_not_configured", "detail": "Cognito authentication is required but AGENT_COGNITO_USER_POOL_ID / AGENT_COGNITO_APP_CLIENT_ID are not configured."},
             )
     return await call_next(request)
+
+
+def owned_subject(asserted: str | None = None) -> str:
+    subject = verified_subject.get()
+    if subject:
+        if asserted and asserted != subject:
+            raise HTTPException(status_code=403, detail="Account identity does not match the authenticated user.")
+        return subject
+    if not asserted:
+        raise HTTPException(status_code=400, detail="user_id is required in offline development mode.")
+    return asserted
+
+
+def query_subject(user_id: str | None = Query(None)) -> str:
+    return owned_subject(user_id)
 
 
 @app.get("/")
@@ -101,8 +126,11 @@ def list_tools() -> dict[str, Any]:
 
 
 @app.post("/agent/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
-    return agent.chat(request)
+def chat(request: Request, body: ChatRequest) -> ChatResponse:
+    claims = getattr(request.state, "cognito_claims", None)
+    if claims:
+        body = body.model_copy(update={"user_id": owned_subject(body.user_id)})
+    return agent.chat(body)
 
 
 @app.post("/agent/extract", response_model=ExtractResponse)
@@ -130,7 +158,7 @@ async def extract(
 
 
 @app.get("/agent/sessions/{session_id}")
-def get_session(session_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+def get_session(session_id: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     session = agent.get_session(session_id, user_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found.")
@@ -143,7 +171,7 @@ def get_session(session_id: str, user_id: str = Query(...)) -> dict[str, Any]:
 
 
 @app.delete("/agent/sessions/{session_id}")
-def reset_session(session_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+def reset_session(session_id: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     deleted = agent.reset_session(session_id, user_id)
     return {"ok": deleted, "session_id": session_id}
 
@@ -155,7 +183,7 @@ def reset_session(session_id: str, user_id: str = Query(...)) -> dict[str, Any]:
 
 @app.get("/agent/events")
 def get_events(
-    user_id: str = Query(...),
+    user_id: str = Depends(query_subject),
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None, alias="to"),
     category: str | None = None,
@@ -182,7 +210,7 @@ def get_events(
 
 @app.post("/agent/events")
 def post_event(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    user_id = str(payload.get("user_id") or "").strip()
+    user_id = owned_subject(str(payload.get("user_id") or "").strip())
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")
     body = {key: value for key, value in payload.items() if key != "user_id"}
@@ -195,7 +223,7 @@ def post_event(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 @app.patch("/agent/events/{event_id}")
 def patch_event(event_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    user_id = str(payload.get("user_id") or "").strip()
+    user_id = owned_subject(str(payload.get("user_id") or "").strip())
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")
     body = {key: value for key, value in payload.items() if key not in {"user_id", "timezone"}}
@@ -209,7 +237,7 @@ def patch_event(event_id: str, payload: dict[str, Any] = Body(...)) -> dict[str,
 
 
 @app.delete("/agent/events/{event_id}")
-def delete_event_endpoint(event_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+def delete_event_endpoint(event_id: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     ctx = agent._context(user_id, "api", None)
     result = agent.tools.call("delete_event", {"event_id": event_id, "confirm": True}, ctx)
     if not result.get("ok"):
@@ -218,7 +246,7 @@ def delete_event_endpoint(event_id: str, user_id: str = Query(...)) -> dict[str,
 
 
 @app.get("/agent/plans")
-def get_plans(user_id: str = Query(...)) -> dict[str, Any]:
+def get_plans(user_id: str = Depends(query_subject)) -> dict[str, Any]:
     ctx = agent._context(user_id, "api", None)
     result = agent.tools.call("list_plans", {}, ctx)
     if not result.get("ok"):
@@ -227,7 +255,7 @@ def get_plans(user_id: str = Query(...)) -> dict[str, Any]:
 
 
 @app.get("/agent/plans/{plan_id}")
-def get_plan_endpoint(plan_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+def get_plan_endpoint(plan_id: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     ctx = agent._context(user_id, "api", None)
     result = agent.tools.call("get_plan", {"plan_id": plan_id}, ctx)
     if not result.get("ok"):
@@ -236,7 +264,7 @@ def get_plan_endpoint(plan_id: str, user_id: str = Query(...)) -> dict[str, Any]
 
 
 @app.get("/agent/reminders")
-def get_reminders(user_id: str = Query(...), include_past: bool = False) -> dict[str, Any]:
+def get_reminders(user_id: str = Depends(query_subject), include_past: bool = False) -> dict[str, Any]:
     ctx = agent._context(user_id, "api", None)
     result = agent.tools.call("list_reminders", {"include_past": include_past}, ctx)
     if not result.get("ok"):
@@ -270,7 +298,7 @@ def _run_tool(name: str, args: dict[str, Any], user_id: str, timezone: str | Non
 
 
 def _payload_user(payload: dict[str, Any]) -> tuple[str, str | None, dict[str, Any]]:
-    user_id = str(payload.get("user_id") or "").strip()
+    user_id = owned_subject(str(payload.get("user_id") or "").strip())
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")
     timezone = payload.get("timezone")
@@ -305,7 +333,7 @@ def manage_recurring_series_endpoint(series_id: str, payload: dict[str, Any] = B
 
 
 @app.get("/agent/calendar/alternatives")
-def alternative_slots_endpoint(user_id: str = Query(...), event_id: str | None = None, duration_minutes: int | None = None, date: str | None = None, days: int = 7, limit: int = 5) -> dict[str, Any]:
+def alternative_slots_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, duration_minutes: int | None = None, date: str | None = None, days: int = 7, limit: int = 5) -> dict[str, Any]:
     args: dict[str, Any] = {"days": days, "limit": limit}
     if event_id:
         args["event_id"] = event_id
@@ -317,7 +345,7 @@ def alternative_slots_endpoint(user_id: str = Query(...), event_id: str | None =
 
 
 @app.get("/agent/calendar/summary")
-def schedule_summary_endpoint(user_id: str = Query(...), period: str = "week", date: str | None = None) -> dict[str, Any]:
+def schedule_summary_endpoint(user_id: str = Depends(query_subject), period: str = "week", date: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"period": period}
     if date:
         args["date"] = date
@@ -325,12 +353,12 @@ def schedule_summary_endpoint(user_id: str = Query(...), period: str = "week", d
 
 
 @app.get("/agent/calendar/duplicates")
-def duplicate_events_endpoint(user_id: str = Query(...)) -> dict[str, Any]:
+def duplicate_events_endpoint(user_id: str = Depends(query_subject)) -> dict[str, Any]:
     return _run_tool("detect_duplicate_events", {"action": "scan"}, user_id)
 
 
 @app.get("/agent/calendar/ics")
-def export_calendar_ics_endpoint(user_id: str = Query(...), start: str | None = None, end: str | None = None, category: str | None = None, event_id: str | None = None) -> dict[str, Any]:
+def export_calendar_ics_endpoint(user_id: str = Depends(query_subject), start: str | None = None, end: str | None = None, category: str | None = None, event_id: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {}
     for key, value in (("start", start), ("end", end), ("category", category), ("event_id", event_id)):
         if value:
@@ -359,7 +387,7 @@ def extract_multiple_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, 
 
 
 @app.get("/agent/guests")
-def list_guests_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None, status: str | None = None, q: str | None = None) -> dict[str, Any]:
+def list_guests_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None, status: str | None = None, q: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"action": "list"}
     for key, value in (("event_id", event_id), ("plan_id", plan_id), ("status", status), ("query", q)):
         if value:
@@ -397,7 +425,7 @@ def checkin_guest_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, Any
 
 
 @app.get("/agent/guests/checkin/{code}")
-def checkin_guest_by_code(code: str, user_id: str = Query(...)) -> dict[str, Any]:
+def checkin_guest_by_code(code: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     return _run_tool("checkin_guest", {"checkin_code": code}, user_id)
 
 
@@ -419,7 +447,7 @@ def send_invitations_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, 
 
 
 @app.get("/agent/tasks")
-def list_tasks_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None, status: str | None = None) -> dict[str, Any]:
+def list_tasks_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None, status: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"action": "list"}
     for key, value in (("event_id", event_id), ("plan_id", plan_id), ("status", status)):
         if value:
@@ -443,7 +471,7 @@ def update_task_endpoint(task_id: str, payload: dict[str, Any] = Body(...)) -> d
 
 
 @app.delete("/agent/tasks/{task_id}")
-def delete_task_endpoint(task_id: str, user_id: str = Query(...)) -> dict[str, Any]:
+def delete_task_endpoint(task_id: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     return _run_tool("manage_tasks", {"task_id": task_id, "action": "delete"}, user_id)
 
 
@@ -478,7 +506,7 @@ def recommend_gifts_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, A
 
 
 @app.get("/agent/gifts")
-def list_gifts_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None, status: str | None = None) -> dict[str, Any]:
+def list_gifts_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None, status: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"action": "list"}
     for key, value in (("event_id", event_id), ("plan_id", plan_id), ("status", status)):
         if value:
@@ -502,7 +530,7 @@ def update_gift_endpoint(gift_id: str, payload: dict[str, Any] = Body(...)) -> d
 
 
 @app.get("/agent/gifts/summary")
-def gift_summary_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None) -> dict[str, Any]:
+def gift_summary_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {}
     if event_id:
         args["event_id"] = event_id
@@ -512,7 +540,7 @@ def gift_summary_endpoint(user_id: str = Query(...), event_id: str | None = None
 
 
 @app.get("/agent/shopping")
-def list_shopping_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None, status: str | None = None, category: str | None = None) -> dict[str, Any]:
+def list_shopping_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None, status: str | None = None, category: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"action": "list"}
     for key, value in (("event_id", event_id), ("plan_id", plan_id), ("status", status), ("category", category)):
         if value:
@@ -536,7 +564,7 @@ def update_shopping_endpoint(item_id: str, payload: dict[str, Any] = Body(...)) 
 
 
 @app.get("/agent/shopping/summary")
-def shopping_summary_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None) -> dict[str, Any]:
+def shopping_summary_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {}
     if event_id:
         args["event_id"] = event_id
@@ -546,7 +574,7 @@ def shopping_summary_endpoint(user_id: str = Query(...), event_id: str | None = 
 
 
 @app.get("/agent/expenses")
-def list_expenses_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None, category: str | None = None, paid: bool | None = None) -> dict[str, Any]:
+def list_expenses_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None, category: str | None = None, paid: bool | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"action": "list"}
     for key, value in (("event_id", event_id), ("plan_id", plan_id), ("category", category), ("paid", paid)):
         if value is not None:
@@ -570,7 +598,7 @@ def update_expense_endpoint(expense_id: str, payload: dict[str, Any] = Body(...)
 
 
 @app.get("/agent/budget/summary")
-def budget_summary_endpoint(user_id: str = Query(...), event_id: str | None = None, plan_id: str | None = None, occasion: str | None = None) -> dict[str, Any]:
+def budget_summary_endpoint(user_id: str = Depends(query_subject), event_id: str | None = None, plan_id: str | None = None, occasion: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {}
     for key, value in (("event_id", event_id), ("plan_id", plan_id), ("occasion", occasion)):
         if value:
@@ -585,7 +613,7 @@ def split_expenses_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, An
 
 
 @app.get("/agent/preferences")
-def get_preferences_endpoint(user_id: str = Query(...)) -> dict[str, Any]:
+def get_preferences_endpoint(user_id: str = Depends(query_subject)) -> dict[str, Any]:
     return _run_tool("manage_preferences", {"action": "get"}, user_id)
 
 
@@ -601,7 +629,7 @@ def update_preferences_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str
 
 
 @app.get("/agent/memories")
-def list_memories_endpoint(user_id: str = Query(...), query: str | None = None) -> dict[str, Any]:
+def list_memories_endpoint(user_id: str = Depends(query_subject), query: str | None = None) -> dict[str, Any]:
     args: dict[str, Any] = {"action": "search" if query else "list"}
     if query:
         args["query"] = query
@@ -622,12 +650,12 @@ def recommendations_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, A
 
 
 @app.get("/agent/brief")
-def proactive_brief_endpoint(user_id: str = Query(...), days: int = 14) -> dict[str, Any]:
+def proactive_brief_endpoint(user_id: str = Depends(query_subject), days: int = 14) -> dict[str, Any]:
     return _run_tool("proactive_brief", {"days": days}, user_id)
 
 
 @app.get("/agent/digest")
-def notification_digest_endpoint(user_id: str = Query(...), period: str = "daily") -> dict[str, Any]:
+def notification_digest_endpoint(user_id: str = Depends(query_subject), period: str = "daily") -> dict[str, Any]:
     return _run_tool("notification_digest", {"period": period}, user_id)
 
 
@@ -684,7 +712,7 @@ def agentcore_runtime_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str,
 
 
 @app.get("/agent/aws/memory")
-def agentcore_memory_recall_endpoint(user_id: str = Query(...), query: str = "", session_id: str = "api", limit: int = 8) -> dict[str, Any]:
+def agentcore_memory_recall_endpoint(user_id: str = Depends(query_subject), query: str = "", session_id: str = "api", limit: int = 8) -> dict[str, Any]:
     from festi_agent.aws_services import AgentCoreAdapter
 
     result = AgentCoreAdapter(settings).recall_memories(user_id, query, session_id=session_id, limit=limit)
@@ -762,7 +790,7 @@ def s3_upload_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 
 @app.get("/agent/aws/s3/artifacts")
-def s3_list_endpoint(user_id: str = Query(...), prefix: str = "", limit: int = 100) -> dict[str, Any]:
+def s3_list_endpoint(user_id: str = Depends(query_subject), prefix: str = "", limit: int = 100) -> dict[str, Any]:
     result = S3ArtifactStore(settings).list_objects(user_id, prefix=prefix, limit=limit)
     if not result.get("ok"):
         raise _aws_service_unavailable(result)
@@ -770,7 +798,7 @@ def s3_list_endpoint(user_id: str = Query(...), prefix: str = "", limit: int = 1
 
 
 @app.get("/agent/aws/s3/artifacts/{key:path}")
-def s3_presign_endpoint(key: str, user_id: str = Query(...), expires_in: int | None = None) -> dict[str, Any]:
+def s3_presign_endpoint(key: str, user_id: str = Depends(query_subject), expires_in: int | None = None) -> dict[str, Any]:
     result = S3ArtifactStore(settings).presign_get(user_id, key, expires_in=expires_in)
     if not result.get("ok"):
         raise _aws_service_unavailable(result)
@@ -778,7 +806,7 @@ def s3_presign_endpoint(key: str, user_id: str = Query(...), expires_in: int | N
 
 
 @app.delete("/agent/aws/s3/artifacts/{key:path}")
-def s3_delete_endpoint(key: str, user_id: str = Query(...)) -> dict[str, Any]:
+def s3_delete_endpoint(key: str, user_id: str = Depends(query_subject)) -> dict[str, Any]:
     result = S3ArtifactStore(settings).delete(user_id, key)
     if not result.get("ok"):
         raise _aws_service_unavailable(result)

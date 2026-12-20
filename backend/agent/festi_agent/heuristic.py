@@ -123,7 +123,7 @@ class HeuristicAgent:
     # -------------------------------------------------------------------- entry
     def _respond(self, ctx: ToolContext, message: str, trace: list[dict[str, Any]], actions: list[dict[str, Any]]) -> str:
         lower = message.lower().strip()
-        state = self.store.get_session_state(ctx.session_id) or {}
+        state = self.store.get_session_state(ctx.session_id, ctx.user_id) or {}
         pending = state.get("pending")
         if pending:
             handled, reply = self._handle_pending(ctx, pending, message, lower, trace, actions)

@@ -9,7 +9,7 @@ import MobileNavigation from "./MobileNavigation";
 import Sidebar, { DashboardBrand } from "./Sidebar";
 
 export default function DashboardShell({ children }) {
-  const { user, signOut } = useDashboardSession();
+  const { user, signOut, error } = useDashboardSession();
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState(null);
   const closeModal = useCallback(() => setModal(null), []);
@@ -24,7 +24,7 @@ export default function DashboardShell({ children }) {
       ) : (
         <div className="jm-session">
           <DashboardBrand />
-          <p role="status">Checking your session…</p>
+          <p role={error ? "alert" : "status"}>{error || "Checking your session…"}</p>
         </div>
       )}
       <div className="jm-workspace" hidden={!user}>
@@ -33,6 +33,7 @@ export default function DashboardShell({ children }) {
             onMenu={() => setModal("navigation")} onNotifications={() => setModal("notifications")}
             onSignOut={signOut} />
         )}
+        {user && error && <p role="alert">{error}</p>}
         <BrowserAlerts />
         {children}
         {user && modal === "notifications" && (

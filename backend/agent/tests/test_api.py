@@ -157,3 +157,18 @@ def test_extended_feature_endpoints_and_fail_open_aws():
     assert status.status_code == 200 and status.json()["agentcore"]["enabled"] is False
     missing = client.post("/agent/aws/operation", json={"user_id": user, "operation": "calendar"})
     assert missing.status_code == 503
+
+
+
+def test_legacy_api_binds_verified_subject(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as legacy
+
+    monkeypatch.setattr(legacy.settings, "cognito_user_pool_id", "test-pool")
+    monkeypatch.setattr(legacy.settings, "cognito_app_client_id", "test-client")
+    monkeypatch.setattr(legacy.CognitoAuthenticator, "verify", lambda self, header: {"sub": "alice"})
+    client = TestClient(legacy.app)
+    assert client.get("/agent/events", params={"user_id": "bob"}).status_code == 403
+    assert client.post("/agent/events", json={"user_id": "bob"}).status_code == 403
+    assert client.post("/agent/chat", json={"user_id": "bob", "message": "Hi"}).status_code == 403
+    assert client.get("/agent/events").status_code == 200

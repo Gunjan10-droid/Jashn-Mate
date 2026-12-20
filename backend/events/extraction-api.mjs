@@ -24,7 +24,7 @@ const reserveSchema = z.strictObject({
   size: z.int().positive(),
 });
 const startSchema = z.discriminatedUnion("sourceType", [
-  z.strictObject({ sourceType: z.literal("text"), text: z.string().trim().min(1).max(8000) }),
+  z.strictObject({ sourceType: z.literal("text"), text: z.string().trim().min(1).max(8000), requestId: z.uuid().optional() }),
   z.strictObject({ sourceType: z.enum(["audio", "image", "pdf"]), uploadId: z.uuid(), purpose: z.literal("notes").optional() })
     .refine((input) => !input.purpose || input.sourceType === "audio"),
 ]);
@@ -53,10 +53,18 @@ async function start(userId, request) {
   let job;
   if (request.sourceType === "text") {
     job = {
-      userId, id: randomUUID(), sourceType: "text", text: request.text,
+      userId, id: request.requestId ?? randomUUID(), sourceType: "text", text: request.text,
       status: "queued", deadlineAt: deadline(), expiresAt: retention(),
     };
-    await putJob(job);
+    try {
+      await putJob(job);
+    } catch (error) {
+      if (error.name !== "ConditionalCheckFailedException" || !request.requestId) throw error;
+      job = await readJob(userId, request.requestId);
+      if (job.sourceType !== "text" || (job.text && job.text !== request.text)) {
+        throw new HttpError(409, "JOB_REQUEST_MISMATCH", "Start a new request for this invitation.");
+      }
+    }
   } else {
     job = await readJob(userId, request.uploadId);
     if (job.sourceType !== request.sourceType) {

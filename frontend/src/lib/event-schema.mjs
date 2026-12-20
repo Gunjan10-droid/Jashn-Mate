@@ -14,6 +14,7 @@ export const eventFields = z.object({
   timeZone: text(80).min(1),
   venue: text(160),
   address: text(500),
+  pickup: text(500).optional(),
   description: text(3000),
   giftRequired: z.boolean().nullable(),
 }).refine(({ startTime, endTime }) => !endTime || endTime > startTime, {
@@ -21,6 +22,7 @@ export const eventFields = z.object({
 });
 
 export const planFields = z.object({
+  departureTime: z.iso.time({ precision: -1 }).nullable().optional(),
   pickup: text(500).optional(), destination: text(500).optional(),
   travelMode: z.enum(["Car", "Pedestrian", "Scooter", "Truck"]).optional(),
   bufferMinutes: z.int().min(0).max(180).optional(),
@@ -39,7 +41,7 @@ export const planFields = z.object({
 
 export const emptyEvent = {
   name: "", category: "", hostName: "", relationship: "", date: "", startTime: "",
-  endTime: null, timeZone: "", venue: "", address: "", description: "", giftRequired: null,
+  endTime: null, timeZone: "", venue: "", address: "", pickup: "", description: "", giftRequired: null,
 };
 
 export const emptyPlan = { attendanceTime: null, activities: [], notes: "", checklist: [] };

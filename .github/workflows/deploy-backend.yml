@@ -36,6 +36,10 @@ jobs:
       COGNITO_ISSUER: ${{ vars.COGNITO_ISSUER }}
       COGNITO_APP_CLIENT_ID: ${{ vars.COGNITO_APP_CLIENT_ID }}
       FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+      AI_PROVIDER: ${{ vars.AI_PROVIDER }}
+      GROQ_SECRET_ARN: ${{ vars.GROQ_SECRET_ARN }}
+      GROQ_MODEL_ID: ${{ vars.GROQ_MODEL_ID }}
+      BEDROCK_WEB_GROUNDING: ${{ vars.BEDROCK_WEB_GROUNDING }}
       BEDROCK_MODEL_ID: ${{ vars.BEDROCK_MODEL_ID }}
       BEDROCK_RESOURCE_ARNS: ${{ vars.BEDROCK_RESOURCE_ARNS }}
       BEDROCK_REGION: ${{ vars.BEDROCK_REGION }}
@@ -71,7 +75,7 @@ jobs:
           set -euo pipefail
           required=(AWS_GITHUB_DEPLOY_ROLE_ARN AWS_CLOUDFORMATION_ROLE_ARN AWS_DEPLOYMENT_ARTIFACT_BUCKET
                     AWS_RUNTIME_BOUNDARY_ARN COGNITO_ISSUER COGNITO_APP_CLIENT_ID FRONTEND_ORIGIN
-                    BEDROCK_MODEL_ID BEDROCK_RESOURCE_ARNS)
+                    AI_PROVIDER)
           for name in "${required[@]}"; do
             if [[ -z "${!name}" ]]; then
               printf '::error::Missing repository variable %s\n' "$name"
@@ -96,6 +100,10 @@ jobs:
               "CognitoIssuer": "COGNITO_ISSUER",
               "CognitoAppClientId": "COGNITO_APP_CLIENT_ID",
               "FrontendOrigin": "FRONTEND_ORIGIN",
+              "AiProvider": "AI_PROVIDER",
+              "GroqSecretArn": "GROQ_SECRET_ARN",
+              "GroqModelId": "GROQ_MODEL_ID",
+              "BedrockWebGrounding": "BEDROCK_WEB_GROUNDING",
               "BedrockModelId": "BEDROCK_MODEL_ID",
               "BedrockResourceArns": "BEDROCK_RESOURCE_ARNS",
               "BedrockRegion": "BEDROCK_REGION",
@@ -112,11 +120,28 @@ jobs:
               raise SystemExit("Set all three SES settings together, or leave all three empty.")
           if params["ProvisionNavigationMapKey"] not in ("true", "false"):
               raise SystemExit("PROVISION_NAVIGATION_MAP_KEY must be true or false.")
-          if any(not part.strip() or part != part.strip() for part in params["BedrockResourceArns"].split(",")):
-              raise SystemExit("BEDROCK_RESOURCE_ARNS must be comma-separated with no surrounding spaces.")
+          provider = params["AiProvider"]
+          if provider not in ("groq", "bedrock", "disabled"):
+              raise SystemExit("AI_PROVIDER must be groq, bedrock, or disabled.")
+          if provider == "groq" and not params["GroqSecretArn"]:
+              raise SystemExit("Use GROQ_SECRET_ARN with the exact bootstrap-approved secret ARN.")
+          if provider == "bedrock" and (not params["BedrockModelId"] or any(
+              not part.strip() or part != part.strip() for part in params["BedrockResourceArns"].split(",")
+          )):
+              raise SystemExit("Bedrock requires a model ID and exact approved ARNs.")
+          params["GroqModelId"] = params["GroqModelId"] or "openai/gpt-oss-120b"
+          params["BedrockWebGrounding"] = params["BedrockWebGrounding"] or "false"
+          if params["BedrockWebGrounding"] not in ("true", "false"):
+              raise SystemExit("BEDROCK_WEB_GROUNDING must be true or false.")
+          for key in ("GroqSecretArn", "BedrockResourceArns"):
+              if not params[key]:
+                  del params[key]
           out = Path(os.environ["RUNNER_TEMP"]) / "jashn-mate-sam-parameters.json"
           out.write_text(json.dumps(params), encoding="utf-8")
           PY
+
+      - name: Check the application template contract
+        run: node infrastructure/checks/application-template.mjs
 
       - name: Validate the application SAM template
         run: sam validate --lint --template-file infrastructure/template.yaml --region "$AWS_REGION"

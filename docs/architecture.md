@@ -1,15 +1,25 @@
-# Dashboard architecture
+# Jashn-Mate architecture
 
-The dashboard route layout is a Server Component. Its client shell reads the existing browser session, renders the active navigation, and sets up the dashboard query cache. The dashboard page can still render its static quick actions and workflow on the server. The interactive overview owns the data panels and the personalized welcome.
+Next.js 16.5.3 keeps the static layout, narrow runtime Suspense boundaries, session-scoped React Query caches and lazy calendar/map widgets. The server exchanges Cognito Google authorization codes with PKCE and state, and keeps session material in encrypted HTTP-only cookies. The same-origin workspace gateway forwards a Cognito access token to API Gateway. Lambda handlers derive ownership from the verified subject. Local demo mode requires an explicit opt-in and development build.
 
-`useDashboard` reads the account aggregate through `dashboard.service.js`. The service validates [the response contract](api-contract.md), orders events and activity, and derives the outstanding gift count. The shared API client handles cancellation, timeouts, JSON parsing, and error classification. TanStack Query keeps a one-minute freshness window within the signed-in dashboard shell. Switching sessions resets the cache. The event-account flow uses an existing Cognito public app client with authorization code and PKCE. The API Gateway checks access tokens, and account storage is scoped by the verified subject claim. Demo authentication remains available for the existing browser-local features.
+Events, activity, gifts, preferences, celebration plans, reminders, notices and assistant data use the retained Events and Workspace tables. Version checks and transactions protect concurrent changes and confirmed writes. Calendar and planner views share persisted event IDs and a verified festival catalog. DynamoDB streams reconcile event/gift changes. EventBridge Scheduler polls the sparse due index and invokes the notice dispatcher. SES is optional.
 
-The development fixture is an explicit demo source with a visible sample-data notice. A connected account uses the Events API and receives no fixture counts or browser-local activity. The dated festival catalog provides the countdown when the service does not supply an upcoming verified date.
+Text extraction, OCR, transcription and planning share the configurable Groq/Bedrock adapter. Jobs use private S3 staging and Step Functions. Extraction returns a draft for editable review. The assistant uses owned application records and requires explicit confirmation before it updates an event, festival plan or gift. The standalone Python agent and its optional storage templates are a separate contract and are outside the deployed Node workspace.
 
-## Winter Elegance
+~~~mermaid
+flowchart LR
+  B[Browser] --> W[Next.js session and workspace gateway]
+  W --> C[Cognito and Google]
+  W --> A[JWT-authorized HTTP API]
+  A --> L[Node workspace handlers]
+  L --> D[(Events and Workspace tables)]
+  L --> X[Private uploads and extraction]
+  X --> T[Textract or Transcribe]
+  X --> P[Groq or Bedrock]
+  L --> P
+  L --> G[Amazon Location]
+  D --> R[Streams and Scheduler]
+  R --> N[In-app notices and optional SES]
+~~~
 
-Dashboard styles are scoped in `frontend/src/app/dashboard/winter.css`. Warm ivory `#FAF8F4` and warm borders make up the workspace. Midnight navy `#111827` anchors navigation. Slate `#1E293B` frames the winter welcome, with champagne gold `#D4A853` for active controls and pine green `#256D57` for progress and planning state. The shell uses the existing Geist font.
-
-Layout components share the desktop and mobile navigation definitions. Cards, buttons, badges, skeletons, dialogs, and state messages live under `components/ui`. Native modal dialogs handle keyboard focus, backdrop, and Escape. The CSS winter scene remains decorative and still. Entrance transitions and counters are brief and respect reduced motion.
-
-My Events, Event Planning, and Festival Celebrations are actionable. Calendar, Gift Management, Navigation, Reminders, and AI/Santa Assistant show their availability in navigation and shortcuts.
+See [API contract](api-contract.md), [deployment guide](development-guide.md) and [AI provider migration](ai-provider-migration.md).

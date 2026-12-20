@@ -79,3 +79,7 @@ Unknown operations return HTTP 400 with the list of supported operations.
 - **Observability**: structured JSON logs include `service`, `event`, `session_id`, `user_id` and `trace_id` and are compatible with CloudWatch Logs / AgentCore observability ingestion.
 
 See `backend/agent/.env.example` for the full variable list and `backend/agent/README.md` for the 67 registered tools and API endpoints.
+
+## Integrated workspace
+
+The primary deployable workspace is the Node application in template.yaml. The standalone FestiSync examples above refer to the original agent template at c115b82. They are not the active workspace deployment. Follow the [workspace deployment guide](../docs/development-guide.md) for the separate bootstrap, provider and application stack.

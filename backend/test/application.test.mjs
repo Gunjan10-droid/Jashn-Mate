@@ -15,6 +15,7 @@ Object.assign(process.env, {
   EVENTS_TABLE: "test-events",
   WORKSPACE_TABLE: "test-workspace",
   JOBS_TABLE: "test-jobs",
+  AI_PROVIDER: "bedrock",
   BEDROCK_REGION: "ap-south-1",
   BEDROCK_MODEL_ID: "offline-model",
   EXTRACTION_WORKFLOW: "offline-extraction",
@@ -37,6 +38,11 @@ const { handler: reminders } = await import("../reminders/handler.mjs");
 const { reconcileForEvent } = await import("../reminders/reconcile.mjs");
 const { handler: navigation } = await import("../navigation/handler.mjs");
 const { handler: extraction } = await import("../events/extraction-api.mjs");
+const { handler: assistant } = await import("../assistant/handler.mjs");
+const { handler: profile, defaultPreferences } = await import("../profile/handler.mjs");
+const { infer } = await import("../shared/ai.mjs");
+const { routeProgress } = await import("../shared/travel.mjs");
+const { nextWeeklyDigest } = await import("../shared/reminder-rules.mjs");
 const { handler: extractionWorker } = await import("../events/extraction-worker.mjs");
 
 const tables = new Map();
@@ -316,4 +322,93 @@ test("extraction rejects unsupported uploads and persists unreadable provider re
   assert.match(result.data.message, /unreadable result/);
   assert.equal((await getItem("test-jobs", { userId: user, id })).text, undefined);
   assert.equal((await request(extraction, "GET /events/extract/{jobId}", { path, owner: other })).status, 404);
+});
+
+test("settings are versioned and persisted by authenticated subject", async () => {
+  const body = { version: 0, preferences: { ...defaultPreferences, city: "Pune", weeklySummary: true } };
+  assert.equal((await request(profile, "PATCH /me/preferences", { body })).status, 200);
+  assert.equal((await request(profile, "GET /me")).data.city, "Pune");
+  assert.equal((await request(profile, "GET /me", { owner: other })).data.city, "");
+  assert.equal((await request(profile, "PATCH /me/preferences", { body })).status, 409);
+  assert.equal((await request(profile, "GET /me", { token: "id" })).status, 401);
+  assert.equal((await getItem("test-workspace", { userId: user, sk: "DIGEST#WEEKLY" })).dueBucket, "DIGEST");
+});
+
+test("assistant checks target and confirmation ownership and saves a versioned draft only once", async (t) => {
+  const item = await create();
+  t.mock.method(BedrockRuntimeClient.prototype, "send", async (command) => {
+    assert.equal(command.input.modelId, "offline-model");
+    return { output: { message: { content: [{ text: JSON.stringify({
+      notes: "Bring a cake", attendanceTime: null, activities: ["Dinner"], giftRequired: null,
+    }) }] } } };
+  });
+  const id = randomUUID();
+  const sessionId = randomUUID();
+  const body = { id, sessionId, mode: "draft", target: { kind: "event", eventId: item.id }, message: "Plan dinner." };
+  assert.equal((await request(assistant, "POST /assistant/turns", { body, owner: other })).status, 404);
+  assert.equal((await request(assistant, "POST /assistant/turns", { body })).status, 200);
+  assert.equal((await request(events, "GET /events/{eventId}", { path: { eventId: item.id } })).data.plan, null);
+  const confirm = (owner, confirmed = true) => request(assistant, "POST /assistant/drafts/{draftId}/confirm", {
+    owner, path: { draftId: id }, body: { confirm: confirmed },
+  });
+  assert.equal((await confirm(other)).status, 404);
+  assert.equal((await confirm(user, false)).status, 422);
+  assert.equal((await confirm(user)).status, 200);
+  assert.equal((await confirm(user)).status, 200);
+  const saved = await request(events, "GET /events/{eventId}", { path: { eventId: item.id } });
+  assert.equal(saved.data.version, 2);
+  assert.equal(saved.data.plan.notes, "Bring a cake");
+  assert.equal((await request(assistant, "GET /assistant/sessions/{sessionId}", { path: { sessionId }, owner: other })).status, 404);
+});
+
+test("Groq research and strict structured requests are separate and failure does not fall back", async (t) => {
+  process.env.AI_PROVIDER = "groq";
+  process.env.GROQ_API_KEY = "offline-only";
+  const bodies = [];
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
+    const body = JSON.parse(request.body);
+    bodies.push(body);
+    return Response.json({ choices: [{ message: { content: body.response_format ? '{"name":"Dinner"}' : "Read the source.",
+      annotations: [{ url: "https://example.com/source", title: "Example" }] } }] }, { status });
+  });
+  try {
+    const schema = { type: "object", additionalProperties: false, properties: { name: { type: "string" } }, required: ["name"] };
+    assert.deepEqual(await infer({ system: "Extract", input: "Dinner", schema }), { name: "Dinner" });
+    const research = await infer({ system: "Research", input: "Public event", research: true });
+    assert.equal(research.sources[0].url, "https://example.com/source");
+    assert.equal(bodies[0].response_format.json_schema.strict, true);
+    assert.equal(bodies[0].tools, undefined);
+    assert.equal(bodies[1].tools[0].type, "browser_search");
+    assert.equal(bodies[1].response_format, undefined);
+    status = 429;
+    await assert.rejects(() => infer({ system: "Research", input: "Public event", research: true }), { code: "AI_RATE_LIMITED" });
+    assert.equal(bodies.length, 3);
+  } finally {
+    process.env.AI_PROVIDER = "bedrock";
+    delete process.env.GROQ_API_KEY;
+  }
+});
+
+test("route progress and weekly digest calculations use geometry and the saved zone", () => {
+  const progress = routeProgress([[77, 20], [78, 20]], [77.5, 20]);
+  assert.equal(progress.fraction, 0.5);
+  assert.equal(progress.distanceFromLine, 0);
+  assert.equal(new Date(nextWeeklyDigest(Date.parse("2026-12-20T09:00:00Z"), "Asia/Kolkata")).toISOString(),
+    "2026-12-21T03:30:00.000Z");
+});
+
+test("festival gifts are scoped to an eligible owned plan and idempotent on retry", async () => {
+  const query = { year: "2027" };
+  const path = { festivalId: "diwali" };
+  const plan = { version: 0, notes: "", activities: [], shopping: [], places: [], destinations: [],
+    budget: null, status: "planned", giftRequired: true };
+  assert.equal((await request(festivals, "PUT /festivals/{festivalId}/plan", { query, path, body: plan })).status, 200);
+  const body = { festivalId: "diwali", year: 2027, requestId: randomUUID(), gift: giftDetails };
+  assert.equal((await request(gifts, "POST /gifts", { body, owner: other })).status, 422);
+  assert.equal((await request(gifts, "POST /gifts", { body })).status, 201);
+  assert.equal((await request(gifts, "POST /gifts", { body })).status, 200);
+  assert.equal((await request(gifts, "GET /gifts")).data.length, 1);
+  assert.equal((await request(gifts, "GET /gifts/targets")).data[0].festivalId, "diwali");
 });

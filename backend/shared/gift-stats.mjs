@@ -1,7 +1,7 @@
 export function giftStats(events, gifts, now = new Date().toISOString()) {
   const groups = new Map(events.filter((event) => event.giftRequired === true && event.status === "planned" && event.startsAt >= now)
     .map((event) => [event.id, []]));
-  for (const gift of gifts) groups.get(gift.eventId)?.push(gift);
+  for (const gift of gifts) groups.get(gift.eventId ?? gift.festivalKey)?.push(gift);
   let required = 0;
   let purchased = 0;
   let planned = 0;

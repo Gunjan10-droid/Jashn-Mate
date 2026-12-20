@@ -1,8 +1,10 @@
 import { DeleteCommand } from "@aws-sdk/lib-dynamodb";
 import { database, getItem } from "../shared/dynamo.mjs";
 import { deleteRecord, listRecords, publicRecord, saveRecord, table, workspaceKey } from "../shared/workspace.mjs";
-import { destinationOf } from "../shared/travel.mjs";
+import { departureInstant, destinationOf, eventInstant } from "../shared/travel.mjs";
 import { listEvents, updateEvent } from "../events/store.mjs";
+import { festivalsForYear } from "../shared/calendar.mjs";
+import { readPreferences } from "../profile/handler.mjs";
 import { defaultReminder, scheduled } from "../shared/reminder-rules.mjs";
 
 export const reminderKey = (id) => "REMINDER#" + id;
@@ -10,8 +12,8 @@ export const eventItem = (userId, id) => getItem(process.env.EVENTS_TABLE, { use
 export const giftsFor = async (userId, id) => (await listRecords(userId, "GIFT#")).filter((gift) => gift.eventId === id);
 
 export async function reconcileForEvent(userId, eventId) {
-  const [event, configured, gifts] = await Promise.all([
-    eventItem(userId, eventId), listRecords(userId, "REMINDER#"), giftsFor(userId, eventId),
+  const [event, configured, gifts, preferences] = await Promise.all([
+    eventItem(userId, eventId), listRecords(userId, "REMINDER#"), giftsFor(userId, eventId), readPreferences(userId),
   ]);
   const rows = configured.filter((row) => row.eventId === eventId);
   if (!event) {
@@ -20,8 +22,10 @@ export async function reconcileForEvent(userId, eventId) {
     return;
   }
   const desired = [
-    ...(event.giftRequired && event.status === "planned" ? [defaultReminder(eventId, "gift")] : []),
-    ...(Number.isFinite(event.plan?.routeMinutes) && event.status === "planned" ? [defaultReminder(eventId, "departure")] : []),
+    ...(event.giftRequired && preferences.giftReminders && event.status === "planned" ? [defaultReminder(eventId, "gift")] : []),
+    ...(preferences.departureReminders && departureInstant(event) && event.status === "planned" ? [{ ...defaultReminder(eventId, "departure"), departureMinutes: preferences.departureMinutes }] : []),
+    ...(event.status === "planned" && preferences.dayBefore ? [{ ...defaultReminder(eventId, "event"), id: "pre-day-" + eventId }] : []),
+    ...(event.status === "planned" && preferences.eventDay ? [{ ...defaultReminder(eventId, "event"), id: "event-day-" + eventId, preset: "event-day" }] : []),
   ];
   for (const row of desired) {
     if (!rows.some(({ id }) => id === row.id)) rows.push(row);
@@ -36,6 +40,32 @@ export async function reconcileForEvent(userId, eventId) {
   }
 }
 
+export async function festivalReminderContext(userId, key) {
+  const [plan, gifts, preferences] = await Promise.all([
+    getItem(table, workspaceKey(userId, key)),
+    listRecords(userId, "GIFT#"),
+    readPreferences(userId),
+  ]);
+  const festival = plan && festivalsForYear(plan.year).find(({ id }) => id === plan.festivalId);
+  const event = festival ? { id: key, name: festival.name, date: festival.date, version: plan.version,
+    status: plan.status === "completed" ? "completed" : "planned", timeZone: preferences.timeZone,
+    giftRequired: Boolean(plan.giftRequired && preferences.giftReminders),
+    startsAt: eventInstant(festival.date, "23:59", preferences.timeZone) } : null;
+  return { event, gifts: gifts.filter(({ festivalKey }) => festivalKey === key) };
+}
+
+async function reconcileFestival(userId, key) {
+  const { event, gifts } = await festivalReminderContext(userId, key);
+  const id = "festival-gift-" + key;
+  const old = await getItem(table, workspaceKey(userId, reminderKey(id)));
+  if (!event && !old) return;
+  const entry = old ?? { ...defaultReminder(null, "gift"), id, festivalKey: key };
+  const next = scheduled(entry, event, gifts, Date.now());
+  if (!old || old.scheduledFor !== next.scheduledFor) {
+    await saveRecord(userId, reminderKey(id), next, old?.version ?? 0);
+  }
+}
+
 export async function streamHandler({ Records }) {
   const failures = [];
   for (const message of Records ?? []) {
@@ -43,9 +73,29 @@ export async function streamHandler({ Records }) {
     const key = message.dynamodb?.Keys?.sk?.S;
     const eventId = key?.startsWith("EVENT#") ? key.slice(6)
       : message.dynamodb?.NewImage?.eventId?.S ?? message.dynamodb?.OldImage?.eventId?.S;
-    if (!userId || !eventId) continue;
+    const festivalKey = key?.startsWith("FESTIVAL#") ? key
+      : message.dynamodb?.NewImage?.festivalKey?.S ?? message.dynamodb?.OldImage?.festivalKey?.S;
+    if (!userId || (!eventId && !festivalKey)) continue;
     try {
-      await reconcileForEvent(userId, eventId);
+      if (eventId) await reconcileForEvent(userId, eventId);
+      if (festivalKey) await reconcileFestival(userId, festivalKey);
+      const afterGift = message.dynamodb.NewImage;
+      const priorGift = message.dynamodb.OldImage;
+      if (key.startsWith("GIFT#") && afterGift?.status?.S === "purchased" && priorGift?.status?.S !== "purchased") {
+        const event = eventId ? await eventItem(userId, eventId) : (await festivalReminderContext(userId, festivalKey)).event;
+        const date = afterGift.updatedAt?.S;
+        const id = "purchase-" + key.slice(5) + "-" + message.dynamodb.SequenceNumber;
+        if (event && date) {
+          try {
+            await saveRecord(userId, "NOTICE#" + date + "#" + id, {
+              id, eventId, type: "purchase", message: "Gift purchased for " + event.name + ".", createdAt: date,
+              read: false, expiresAt: Math.floor(Date.parse(date) / 1000) + 90 * 86_400,
+            });
+          } catch (error) {
+            if (error.code !== "VERSION_CONFLICT") throw error;
+          }
+        }
+      }
       if (key.startsWith("EVENT#")) {
         const before = message.dynamodb.OldImage;
         const after = message.dynamodb.NewImage;

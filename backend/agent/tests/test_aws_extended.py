@@ -179,7 +179,7 @@ def test_cognito_authenticator_rejects_missing_and_verifies_token(monkeypatch):
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public_key = private_key.public_key()
     token = jwt.encode(
-        {"sub": "user-1", "iss": auth.issuer, "aud": "client123", "exp": 9999999999, "email": "a@example.com"},
+        {"sub": "user-1", "iss": auth.issuer, "client_id": "client123", "token_use": "access", "exp": 9999999999},
         private_key,
         algorithm="RS256",
     )
@@ -189,8 +189,15 @@ def test_cognito_authenticator_rejects_missing_and_verifies_token(monkeypatch):
             return types.SimpleNamespace(key=public_key)
 
     monkeypatch.setattr(auth, "_client", lambda: FakeJwks())
+    invalid = jwt.encode(
+        {"sub": "user-1", "iss": auth.issuer, "aud": "client123", "token_use": "id", "exp": 9999999999},
+        private_key,
+        algorithm="RS256",
+    )
+    with pytest.raises(CognitoAuthError):
+        auth.verify(f"Bearer {invalid}")
     claims = auth.verify(f"Bearer {token}")
-    assert claims["sub"] == "user-1" and claims["email"] == "a@example.com"
+    assert claims["sub"] == "user-1" and claims["token_use"] == "access"
 
 
 def test_aws_api_endpoints_fail_open_and_cognito_middleware(monkeypatch):

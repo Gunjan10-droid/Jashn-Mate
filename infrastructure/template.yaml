@@ -1,412 +1,1013 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: One-time delivery bootstrap for Jashn-Mate in ap-south-1
+Transform: AWS::Serverless-2016-10-31
+Description: Jashn-Mate event management and private invitation extraction
 
 Parameters:
-  ProvisionGitHubOidcProvider:
+  RuntimePermissionsBoundaryArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:policy/JashnMateRuntimeBoundary'
+    Description: RuntimePermissionsBoundaryArn output from the deployment bootstrap stack
+  CognitoIssuer:
+    Type: String
+    AllowedPattern: 'https://[^ ]+'
+    Description: Issuer URL of the existing Cognito user pool
+  CognitoAppClientId:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9]+'
+    Description: Existing public Cognito app client ID
+  FrontendOrigin:
+    Type: String
+    AllowedPattern: 'https?://[^/ *]+'
+    Description: Exact frontend origin including the port if used
+  AiProvider:
+    Type: String
+    Default: groq
+    AllowedValues: [groq, bedrock, disabled]
+  GroqSecretArn:
+    Type: String
+    Default: 'arn:aws:secretsmanager:ap-south-1:000000000000:secret:not-configured'
+    AllowedPattern: 'arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+'
+  GroqModelId:
+    Type: String
+    Default: openai/gpt-oss-120b
+  BedrockWebGrounding:
     Type: String
     Default: 'false'
-    AllowedValues: ['false', 'true']
-    Description: Use false if token.actions.githubusercontent.com already exists in this account.
-  ApplicationApiId:
+    AllowedValues: ['true', 'false']
+  BedrockModelId:
     Type: String
     Default: ''
-    AllowedPattern: '[a-z0-9]*'
-    Description: Existing application ApiId. Leave empty only while bootstrapping a new HTTP API.
-  AllowedBedrockResourceArns:
+    Description: Converse-compatible model ID or inference profile ID
+  BedrockRegion:
+    Type: String
+    Default: ''
+    Description: Optional Bedrock region override. Defaults to the stack region.
+  BedrockResourceArns:
     Type: CommaDelimitedList
-    AllowedPattern: 'arn:aws:bedrock:[a-z0-9-]+:([0-9]{12})?:(foundation-model|inference-profile|application-inference-profile|provisioned-model|custom-model-deployment)/[A-Za-z0-9_.:/-]+'
-    Description: Exact approved Bedrock model and inference profile ARNs. Include destination model ARNs if required.
-  AllowedSesIdentityArn:
+    Default: arn:aws:bedrock:ap-south-1::foundation-model/not-configured
+    Description: Model or inference profile IAM ARNs authorized for inference
+
+  CognitoUserInfoOrigin:
     Type: String
     Default: ''
-    AllowedPattern: '^$|arn:aws:ses:[a-z0-9-]+:[0-9]{12}:identity/[^*? ]+'
-    Description: Optional exact SES identity ARN
-  AllowedNotificationFrom:
+    AllowedPattern: '^$|https://[a-zA-Z0-9.-]+'
+    Description: Existing HTTPS Cognito managed-login origin used for optional email verification
+  NotificationFrom:
     Type: String
     Default: ''
-    AllowedPattern: '^$|[^*? @]+@[^*? @]+'
-    Description: Optional verified sender address
+    Description: Optional verified SES sender address
+  NotificationIdentityArn:
+    Type: String
+    Default: ''
+    Description: SES identity ARN authorized to send optional email
+  NotificationSesRegion:
+    Type: String
+    Default: ''
+    Description: Optional SES region override
+  ProvisionNavigationMapKey:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+
+Rules:
+  GroqCredentialRequired:
+    RuleCondition: !Equals [!Ref AiProvider, groq]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref GroqSecretArn, 'arn:aws:secretsmanager:ap-south-1:000000000000:secret:not-configured']]
+        AssertDescription: Groq requires a configured and bootstrap-approved secret ARN.
+  BedrockConfigurationRequired:
+    RuleCondition: !Equals [!Ref AiProvider, bedrock]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref BedrockModelId, '']]
+        AssertDescription: Bedrock requires an approved model or inference profile.
+      - Assert: !Not [!Contains [!Ref BedrockResourceArns, 'arn:aws:bedrock:ap-south-1::foundation-model/not-configured']]
+        AssertDescription: Bedrock requires approved IAM model resource ARNs.
 
 Conditions:
-  CreateGitHubProvider: !Equals [!Ref ProvisionGitHubOidcProvider, 'true']
-  HasApplicationApiId: !Not [!Equals [!Ref ApplicationApiId, '']]
-  AllowSes: !And
-    - !Not [!Equals [!Ref AllowedSesIdentityArn, '']]
-    - !Not [!Equals [!Ref AllowedNotificationFrom, '']]
+  UseGroq: !Equals [!Ref AiProvider, groq]
+  UseBedrock: !Equals [!Ref AiProvider, bedrock]
+  UseGrounding: !And [!Equals [!Ref AiProvider, bedrock], !Equals [!Ref BedrockWebGrounding, 'true']]
+  HasNotificationEmail: !And
+    - !Not [!Equals [!Ref NotificationFrom, '']]
+    - !Not [!Equals [!Ref NotificationIdentityArn, '']]
+    - !Not [!Equals [!Ref CognitoUserInfoOrigin, '']]
+  HasSesRegion: !Not [!Equals [!Ref NotificationSesRegion, '']]
+  CreateMapKey: !Equals [!Ref ProvisionNavigationMapKey, 'true']
+  HasBedrockRegion: !Not [!Equals [!Ref BedrockRegion, '']]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+    Architectures: [arm64]
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        EVENTS_TABLE: !Ref EventsTable
+        WORKSPACE_TABLE: !Ref WorkspaceTable
+        JOBS_TABLE: !Ref ExtractionJobsTable
+        UPLOAD_BUCKET: !Ref InvitationsBucket
 
 Resources:
-  DeploymentArtifacts:
-    Type: AWS::S3::Bucket
+  EventApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      Auth:
+        DefaultAuthorizer: ExistingCognito
+        Authorizers:
+          ExistingCognito:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Ref CognitoIssuer
+              audience: [!Ref CognitoAppClientId]
+            AuthorizationScopes: [openid]
+      CorsConfiguration:
+        AllowOrigins: [!Ref FrontendOrigin]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        AllowHeaders: [authorization, content-type, if-match]
+        MaxAge: 600
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      BucketName: !Sub 'jashn-mate-deploy-artifacts-${AWS::AccountId}-${AWS::Region}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+      StreamSpecification: {StreamViewType: NEW_AND_OLD_IMAGES}
+
+  ExtractionJobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: id, AttributeType: S}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+        - {AttributeName: id, KeyType: RANGE}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+
+  InvitationsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
       OwnershipControls:
-        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
-      VersioningConfiguration: {Status: Enabled}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref FrontendOrigin]
+            AllowedMethods: [POST]
+            AllowedHeaders: [content-type]
+            MaxAge: 600
       LifecycleConfiguration:
         Rules:
-          - Id: RemoveIncompleteUploads
+          - Id: ExpireTemporaryInvitations
             Status: Enabled
-            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+            ExpirationInDays: 1
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}
 
-  ArtifactBucketPolicy:
+  InvitationsBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
-      Bucket: !Ref DeploymentArtifacts
+      Bucket: !Ref InvitationsBucket
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: RequireTls
-            Effect: Deny
+          - Effect: Deny
             Principal: '*'
             Action: 's3:*'
-            Resource: [!GetAtt DeploymentArtifacts.Arn, !Sub '${DeploymentArtifacts.Arn}/*']
+            Resource:
+              - !GetAtt InvitationsBucket.Arn
+              - !Sub '${InvitationsBucket.Arn}/*'
             Condition:
               Bool: {'aws:SecureTransport': 'false'}
 
-  GitHubOidcProvider:
-    Type: AWS::IAM::OIDCProvider
-    Condition: CreateGitHubProvider
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
+  AssistantFunction:
+    Type: AWS::Serverless::Function
     Properties:
-      Url: https://token.actions.githubusercontent.com
-      ClientIdList: [sts.amazonaws.com]
+      CodeUri: ../backend/
+      Handler: assistant/handler.handler
+      Role: !GetAtt AssistantFunctionRole.Arn
+      Timeout: 29
+      Environment:
+        Variables:
+          AI_PROVIDER: !Ref AiProvider
+          GROQ_MODEL_ID: !Ref GroqModelId
+          GROQ_SECRET_ARN: !Ref GroqSecretArn
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REGION: !If [HasBedrockRegion, !Ref BedrockRegion, !Ref 'AWS::Region']
+          BEDROCK_WEB_GROUNDING: !Ref BedrockWebGrounding
+      Events:
+        Turns:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/assistant/turns', Method: POST}
+        Session:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/assistant/sessions/{sessionId}', Method: GET}
+        DeleteSession:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/assistant/sessions/{sessionId}', Method: DELETE}
+        Confirm:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/assistant/drafts/{draftId}/confirm', Method: POST}
 
-  RuntimeBoundary:
-    Type: AWS::IAM::ManagedPolicy
-    Properties:
-      ManagedPolicyName: JashnMateRuntimeBoundary
-      Description: Permission ceiling for application roles. It does not grant access on its own.
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Sid: EventData
-            Effect: Allow
-            Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-EventsTable-*'
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-WorkspaceTable-*'
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-ExtractionJobsTable-*'
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-WorkspaceTable-*/index/DueIndex'
-          - Sid: EventStreams
-            Effect: Allow
-            Action: [dynamodb:DescribeStream, dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:ListStreams]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-EventsTable-*/stream/*'
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-WorkspaceTable-*/stream/*'
-          - Sid: LambdaLogs
-            Effect: Allow
-            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/jashn-mate-events-*'
-          - Sid: InvitationsBucket
-            Effect: Allow
-            Action: [s3:GetBucketLocation, s3:ListBucket]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:s3:::jashn-mate-events-invitationsbucket-*'
-          - Sid: InvitationsObjects
-            Effect: Allow
-            Action: [s3:GetObject, s3:PutObject]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:s3:::jashn-mate-events-invitationsbucket-*/incoming/*'
-              - !Sub 'arn:${AWS::Partition}:s3:::jashn-mate-events-invitationsbucket-*/processing/*'
-              - !Sub 'arn:${AWS::Partition}:s3:::jashn-mate-events-invitationsbucket-*/transcripts/*'
-          - Sid: StartExtraction
-            Effect: Allow
-            Action: states:StartExecution
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:jashn-mate-events-ExtractionWorkflow-*'
-          - Sid: InvokeWorkflowAndScheduleTargets
-            Effect: Allow
-            Action: lambda:InvokeFunction
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-ExtractionWorker-*'
-              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-NotificationDispatch-*'
-          - Sid: InvokeApprovedBedrockModels
-            Effect: Allow
-            Action: bedrock:InvokeModel
-            Resource: !Ref AllowedBedrockResourceArns
-          - Sid: TextractAndTranscriptionStatus
-            Effect: Allow
-            Action: [textract:StartDocumentTextDetection, textract:GetDocumentTextDetection, transcribe:GetTranscriptionJob]
-            Resource:
-              - '*'
-            Condition:
-              StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
-          - Sid: TranscribePrivateOutput
-            Effect: Allow
-            Action: transcribe:StartTranscriptionJob
-            Resource:
-              - '*'
-            Condition:
-              StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
-              StringLike:
-                'transcribe:OutputBucketName': jashn-mate-events-invitationsbucket-*
-                'transcribe:OutputKey': 'transcripts/*'
-          - Sid: PassAudioDataRole
-            Effect: Allow
-            Action: iam:PassRole
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-TranscribeDataRole'
-            Condition:
-              StringEquals: {'iam:PassedToService': transcribe.amazonaws.com}
-          - Sid: Geocode
-            Effect: Allow
-            Action: geo-places:Geocode
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:geo-places:${AWS::Region}::provider/default'
-          - Sid: CalculateRoutes
-            Effect: Allow
-            Action: geo-routes:CalculateRoutes
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'
-          - !If
-            - AllowSes
-            - Sid: ApprovedSesSender
-              Effect: Allow
-              Action: ses:SendEmail
-              Resource: !Ref AllowedSesIdentityArn
-              Condition:
-                StringEquals: {'ses:FromAddress': !Ref AllowedNotificationFrom}
-            - !Ref 'AWS::NoValue'
-
-  CloudFormationExecutionRole:
+  AssistantFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: JashnMateCloudFormationRole
+      RoleName: !Sub '${AWS::StackName}-AssistantFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Principal: {Service: cloudformation.amazonaws.com}
+            Principal: {Service: lambda.amazonaws.com}
             Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
       Policies:
-        - PolicyName: ManageApplicationResources
+        - PolicyName: WorkspaceAssistant
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: ReadDeploymentArtifacts
-                Effect: Allow
-                Action: [s3:GetObject, s3:GetObjectVersion]
-                Resource:
-                  - !Sub '${DeploymentArtifacts.Arn}/jashn-mate-events/*'
-              - Sid: ReadDeploymentBucketLocation
-                Effect: Allow
-                Action: s3:GetBucketLocation
-                Resource:
-                  - !GetAtt DeploymentArtifacts.Arn
-              - Sid: ManageApplicationFunctions
-                Effect: Allow
-                Action: [lambda:CreateFunction, lambda:DeleteFunction, lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration, lambda:GetPolicy, lambda:AddPermission, lambda:RemovePermission, lambda:ListTags, lambda:TagResource, lambda:UntagResource]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-*'
-                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-*:*'
-              - Sid: ManageReconciliationMappings
-                Effect: Allow
-                Action: [lambda:CreateEventSourceMapping, lambda:UpdateEventSourceMapping, lambda:DeleteEventSourceMapping]
-                Resource:
-                  - '*'
-                Condition:
-                  StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
-                  ArnLike: {'lambda:FunctionArn': !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:jashn-mate-events-ReminderReconciliation-*'}
-              - Sid: ReadRegionalMappingInventory
-                Effect: Allow
-                Action: [lambda:ListEventSourceMappings, lambda:GetEventSourceMapping]
-                Resource:
-                  - '*'
-                Condition:
-                  StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: [!GetAtt WorkspaceTable.Arn, !GetAtt EventsTable.Arn]
+              - Effect: Allow
+                Action: dynamodb:ConditionCheckItem
+                Resource: !GetAtt EventsTable.Arn
               - !If
-                - HasApplicationApiId
+                - UseBedrock
+                - {Effect: Allow, Action: 'bedrock:InvokeModel', Resource: !Ref BedrockResourceArns}
                 - !Ref 'AWS::NoValue'
-                - Sid: ImportApplicationHttpApi
-                  Effect: Allow
-                  Action: apigateway:POST
-                  Resource: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis'
-              - Sid: ManageApplicationHttpApi
-                Effect: Allow
-                Action: [apigateway:GET, apigateway:PATCH, apigateway:PUT, apigateway:POST, apigateway:DELETE]
-                Resource:
-                  - !If [HasApplicationApiId, !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${ApplicationApiId}', !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*']
-                  - !If [HasApplicationApiId, !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${ApplicationApiId}/*', !Ref 'AWS::NoValue']
-                  - !If [HasApplicationApiId, !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${ApplicationApiId}*', !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*']
-              - Sid: ManageApplicationTables
-                Effect: Allow
-                Action: [dynamodb:CreateTable, dynamodb:DescribeTable, dynamodb:UpdateTable, dynamodb:DescribeTimeToLive, dynamodb:UpdateTimeToLive, dynamodb:ListTagsOfResource, dynamodb:TagResource, dynamodb:UntagResource]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-EventsTable-*'
-                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-WorkspaceTable-*'
-                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-ExtractionJobsTable-*'
-              - Sid: DeleteOnlyTemporaryExtractionTable
-                Effect: Allow
-                Action: dynamodb:DeleteTable
-                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/jashn-mate-events-ExtractionJobsTable-*'
-              - Sid: ManagePrivateInvitationsBucket
-                Effect: Allow
-                Action: [s3:CreateBucket, s3:DeleteBucket, s3:ListBucket, s3:GetBucketLocation, s3:GetBucketPolicy, s3:PutBucketPolicy, s3:DeleteBucketPolicy, s3:GetBucketPolicyStatus, s3:GetEncryptionConfiguration, s3:PutEncryptionConfiguration, s3:GetBucketOwnershipControls, s3:PutBucketOwnershipControls, s3:GetBucketPublicAccessBlock, s3:PutBucketPublicAccessBlock, s3:GetBucketCORS, s3:PutBucketCORS, s3:GetLifecycleConfiguration, s3:PutLifecycleConfiguration, s3:GetBucketTagging, s3:PutBucketTagging]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:s3:::jashn-mate-events-invitationsbucket-*'
-              - Sid: ManageExtractionStateMachine
-                Effect: Allow
-                Action: [states:CreateStateMachine, states:DeleteStateMachine, states:DescribeStateMachine, states:UpdateStateMachine, states:ListTagsForResource, states:TagResource, states:UntagResource]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:jashn-mate-events-ExtractionWorkflow-*'
-              - Sid: ManageReminderSchedule
-                Effect: Allow
-                Action: [scheduler:CreateSchedule, scheduler:DeleteSchedule, scheduler:GetSchedule, scheduler:UpdateSchedule]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/jashn-mate-events-reminders'
-              - Sid: ManageApplicationMapKey
-                Effect: Allow
-                Action: [geo:CreateKey, geo:DescribeKey, geo:UpdateKey, geo:DeleteKey, geo:ListTagsForResource, geo:TagResource, geo:UntagResource]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:geo:${AWS::Region}:${AWS::AccountId}:api-key/jashn-mate-events-maps'
-              - Sid: CreateOnlyBoundedRuntimeRoles
-                Effect: Allow
-                Action: [iam:CreateRole, iam:PutRolePermissionsBoundary]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-EventsFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-PlannerFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractionWorkerRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-FestivalsFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-GiftsFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-NavigationFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-RemindersFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ReminderReconciliationRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-NotificationDispatchRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractionWorkflowRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-NotificationScheduleRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-TranscribeDataRole'
-                Condition:
-                  StringEquals: {'iam:PermissionsBoundary': !Ref RuntimeBoundary}
-              - Sid: ManageOnlyRuntimeRoleInlinePolicies
-                Effect: Allow
-                Action: [iam:GetRole, iam:DeleteRole, iam:UpdateAssumeRolePolicy, iam:UpdateRole, iam:TagRole, iam:UntagRole, iam:PutRolePolicy, iam:GetRolePolicy, iam:ListRolePolicies, iam:ListAttachedRolePolicies, iam:DeleteRolePolicy]
-                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-*'
-              - Sid: ManageOnlyBasicLambdaLogPolicy
-                Effect: Allow
-                Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
-                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-*'
-                Condition:
-                  ArnEquals: {'iam:PolicyARN': !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'}
-              - Sid: PassOnlyLambdaRuntimeRoles
-                Effect: Allow
-                Action: iam:PassRole
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-EventsFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-PlannerFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractionWorkerRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-FestivalsFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-GiftsFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-NavigationFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-RemindersFunctionRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ReminderReconciliationRole'
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-NotificationDispatchRole'
-                Condition:
-                  StringEquals: {'iam:PassedToService': lambda.amazonaws.com}
-              - Sid: PassOnlyExtractionWorkflowRole
-                Effect: Allow
-                Action: iam:PassRole
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-ExtractionWorkflowRole'
-                Condition:
-                  StringEquals: {'iam:PassedToService': states.amazonaws.com}
-              - Sid: PassOnlyNotificationScheduleRole
-                Effect: Allow
-                Action: iam:PassRole
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/jashn-mate-events/jashn-mate-events-NotificationScheduleRole'
-                Condition:
-                  StringEquals: {'iam:PassedToService': scheduler.amazonaws.com}
+              - !If
+                - UseGrounding
+                - Effect: Allow
+                  Action: bedrock:InvokeTool
+                  Resource: !Sub 'arn:${AWS::Partition}:bedrock::${AWS::AccountId}:system-tool/amazon.nova_grounding'
+                - !Ref 'AWS::NoValue'
+              - !If
+                - UseGroq
+                - {Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref GroqSecretArn}
+                - !Ref 'AWS::NoValue'
 
-  GitHubDeployRole:
+  ProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: profile/handler.handler
+      Role: !GetAtt ProfileFunctionRole.Arn
+      Events:
+        Profile:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/me', Method: GET}
+        Preferences:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/me/preferences', Method: PATCH}
+
+  ProfileFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: JashnMateGitHubDeployRole
-      MaxSessionDuration: 3600
+      RoleName: !Sub '${AWS::StackName}-ProfileFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Principal:
-              Federated: !If
-                - CreateGitHubProvider
-                - !Ref GitHubOidcProvider
-                - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
-            Action: sts:AssumeRoleWithWebIdentity
-            Condition:
-              StringEquals:
-                'token.actions.githubusercontent.com:aud': sts.amazonaws.com
-                'token.actions.githubusercontent.com:sub': 'repo:aryan24cse109-dev/Jashn-Mate:ref:refs/heads/main'
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: WorkspaceProfile
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt WorkspaceTable.Arn
 
-  DeploymentClientPolicy:
-    Type: AWS::IAM::ManagedPolicy
+  EventsFunction:
+    Type: AWS::Serverless::Function
     Properties:
-      ManagedPolicyName: JashnMateApplicationDeployment
-      Roles: [!Ref GitHubDeployRole]
-      Users: [festisync-developer]
-      PolicyDocument:
+      CodeUri: ../backend/
+      Handler: events/handler.handler
+      Role: !GetAtt EventsFunctionRole.Arn
+      Events:
+        Create:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /events, Method: POST}
+        ListEvents:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /events, Method: GET}
+        GetEvent:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/events/{eventId}', Method: GET}
+        EditEvent:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/events/{eventId}', Method: PATCH}
+        DeleteEvent:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/events/{eventId}', Method: DELETE}
+        Dashboard:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /dashboard, Method: GET}
+
+  PlannerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: planner/handler.handler
+      Role: !GetAtt PlannerFunctionRole.Arn
+      Events:
+        SavePlan:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/events/{eventId}/plan', Method: PATCH}
+
+  ExtractFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: events/extraction-api.handler
+      Environment:
+        Variables:
+          EXTRACTION_WORKFLOW: !Ref ExtractionWorkflow
+      Role: !GetAtt ExtractFunctionRole.Arn
+      Events:
+        Presign:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /uploads/presign, Method: POST}
+        StartExtraction:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: /events/extract, Method: POST}
+        ExtractionStatus:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/events/extract/{jobId}', Method: GET}
+
+  ExtractionWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: events/extraction-worker.handler
+      Timeout: 60
+      MemorySize: 512
+      Environment:
+        Variables:
+          AI_PROVIDER: !Ref AiProvider
+          GROQ_MODEL_ID: !Ref GroqModelId
+          GROQ_SECRET_ARN: !Ref GroqSecretArn
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REGION: !If [HasBedrockRegion, !Ref BedrockRegion, !Ref 'AWS::Region']
+          TRANSCRIBE_ROLE_ARN: !GetAtt TranscribeDataRole.Arn
+      Role: !GetAtt ExtractionWorkerRole.Arn
+
+  TranscribeDataRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-TranscribeDataRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: PackageInApplicationPrefix
-            Effect: Allow
-            Action: [s3:AbortMultipartUpload, s3:GetObject, s3:PutObject]
-            Resource:
-              - !Sub '${DeploymentArtifacts.Arn}/jashn-mate-events/*'
-          - Sid: ReadDeploymentBucket
-            Effect: Allow
-            Action: [s3:GetBucketLocation, s3:ListBucket]
-            Resource:
-              - !GetAtt DeploymentArtifacts.Arn
-          - Sid: ReadApplicationStack
-            Effect: Allow
-            Action: [cloudformation:DescribeStacks, cloudformation:DescribeStackEvents, cloudformation:ListStackResources]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/jashn-mate-events/*'
-          - Sid: CreateSamChangeSetWithServiceRole
-            Effect: Allow
-            Action: cloudformation:CreateChangeSet
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/jashn-mate-events/*'
-              - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31'
+          - Effect: Allow
+            Principal: {Service: transcribe.amazonaws.com}
+            Action: sts:AssumeRole
             Condition:
-              StringEquals: {'cloudformation:RoleArn': !GetAtt CloudFormationExecutionRole.Arn}
-              StringLike: {'cloudformation:ChangeSetName': 'samcli-deploy*'}
-          - Sid: ManageSamChangeSet
-            Effect: Allow
-            Action: [cloudformation:DescribeChangeSet, cloudformation:DeleteChangeSet, cloudformation:ExecuteChangeSet]
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/jashn-mate-events/*'
+              StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}
+              ArnLike:
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: InvitationAudio
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket]
+                Resource: !GetAtt InvitationsBucket.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${InvitationsBucket.Arn}/processing/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${InvitationsBucket.Arn}/transcripts/*'
+
+  ExtractionWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      Role: !GetAtt ExtractionWorkflowRole.Arn
+      Definition:
+        StartAt: Process
+        TimeoutSeconds: 1860
+        States:
+          Process:
+            Type: Task
+            Resource: !GetAtt ExtractionWorker.Arn
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                BackoffRate: 2
+                MaxAttempts: 3
+            Next: Finished
+          Finished:
+            Type: Choice
+            Choices:
+              - Variable: $.done
+                BooleanEquals: true
+                Next: End
+            Default: WaitForProvider
+          WaitForProvider:
+            Type: Wait
+            Seconds: 12
+            Next: Process
+          End:
+            Type: Succeed
+
+
+  FestivalsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: festival/handler.handler
+      Role: !GetAtt FestivalsFunctionRole.Arn
+      Events:
+        Calendar:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/calendar', Method: GET}
+        Festivals:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/festivals', Method: GET}
+        GetPlan:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/festivals/{festivalId}/plan', Method: GET}
+        SavePlan:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/festivals/{festivalId}/plan', Method: PUT}
+
+
+  GiftsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: gifts/handler.handler
+      Role: !GetAtt GiftsFunctionRole.Arn
+      Events:
+        GiftTargets:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/gifts/targets', Method: GET}
+        List:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/gifts', Method: GET}
+        Create:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/gifts', Method: POST}
+        Update:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/gifts/{giftId}', Method: PATCH}
+        Delete:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/gifts/{giftId}', Method: DELETE}
+
+
+  NavigationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: navigation/handler.handler
+      Role: !GetAtt NavigationFunctionRole.Arn
+      Events:
+        Geocode:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/navigation/geocode', Method: POST}
+        Route:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/navigation/route', Method: POST}
+        Arrival:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/navigation/arrival', Method: POST}
+
+
+  RemindersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: reminders/handler.handler
+      Environment:
+        Variables:
+          NOTIFICATION_FROM: !If [HasNotificationEmail, !Ref NotificationFrom, '']
+          COGNITO_USERINFO_ORIGIN: !Ref CognitoUserInfoOrigin
+      Role: !GetAtt RemindersFunctionRole.Arn
+      Events:
+        ListRules:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/reminders', Method: GET}
+        CreateRule:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/reminders', Method: POST}
+        EditRule:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/reminders/{reminderId}', Method: PATCH}
+        DeleteRule:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/reminders/{reminderId}', Method: DELETE}
+        ListNotices:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/notifications', Method: GET}
+        EditNotice:
+          Type: HttpApi
+          Properties: {ApiId: !Ref EventApi, Path: '/notifications/{notificationId}', Method: PATCH}
+
+  WorkspaceTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+        - {AttributeName: dueBucket, AttributeType: S}
+        - {AttributeName: dueAt, AttributeType: N}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: DueIndex
+          KeySchema:
+            - {AttributeName: dueBucket, KeyType: HASH}
+            - {AttributeName: dueAt, KeyType: RANGE}
+          Projection: {ProjectionType: KEYS_ONLY}
+      StreamSpecification: {StreamViewType: NEW_AND_OLD_IMAGES}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+
+  ReminderReconciliation:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: reminders/reconcile.streamHandler
+      Timeout: 60
+      Role: !GetAtt ReminderReconciliationRole.Arn
+      Events:
+        EventChanges:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt EventsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"dynamodb":{"Keys":{"sk":{"S":[{"prefix":"EVENT#"}]}}}}'
+        GiftChanges:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt WorkspaceTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"dynamodb":{"Keys":{"sk":{"S":[{"prefix":"GIFT#"},{"prefix":"FESTIVAL#"}]}}}}'
+
+  NotificationDispatch:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: reminders/dispatch.handler
+      Timeout: 55
+      Environment:
+        Variables:
+          NOTIFICATION_FROM: !If [HasNotificationEmail, !Ref NotificationFrom, '']
+          NOTIFICATION_SES_REGION: !If [HasSesRegion, !Ref NotificationSesRegion, !Ref 'AWS::Region']
+      Role: !GetAtt NotificationDispatchRole.Arn
+      Events:
+        DueSchedules:
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub '${AWS::StackName}-reminders'
+            PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+            RoleArn: !GetAtt NotificationScheduleRole.Arn
+            ScheduleExpression: rate(1 minute)
+            ScheduleExpressionTimezone: UTC
+            FlexibleTimeWindow: {Mode: 'OFF'}
+            RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 180}
+
+  NavigationMapKey:
+    Condition: CreateMapKey
+    Type: AWS::Location::APIKey
+    Properties:
+      KeyName: !Sub '${AWS::StackName}-maps'
+      NoExpiry: true
+      Restrictions:
+        AllowActions: ['geo-maps:GetStyleDescriptor', 'geo-maps:GetTile', 'geo-maps:GetGlyphs', 'geo-maps:GetSprites']
+        AllowResources: [!Sub 'arn:${AWS::Partition}:geo-maps:${AWS::Region}::provider/default']
+        AllowReferers: [!Sub '${FrontendOrigin}/*', !Ref FrontendOrigin]
+
+  EventsFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-EventsFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: !GetAtt EventsTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:Query]
+                Resource: !GetAtt WorkspaceTable.Arn
+
+  PlannerFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-PlannerFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt EventsTable.Arn
+
+  ExtractFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ExtractFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ExtractionJobsTable.Arn
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${InvitationsBucket.Arn}/incoming/*'
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref ExtractionWorkflow
+
+  ExtractionWorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ExtractionWorkerRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ExtractionJobsTable.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${InvitationsBucket.Arn}/incoming/*'
+                  - !Sub '${InvitationsBucket.Arn}/processing/*'
+                  - !Sub '${InvitationsBucket.Arn}/transcripts/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${InvitationsBucket.Arn}/processing/*'
+                  - !Sub '${InvitationsBucket.Arn}/transcripts/*'
+              # Textract's document text detection actions do not support resource-level IAM.
+              - Effect: Allow
+                Action: [textract:StartDocumentTextDetection, textract:GetDocumentTextDetection]
+                Resource: '*'
+                Condition:
+                  StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
+              # Transcribe batch actions also lack resource-level grants.
+              - Effect: Allow
+                Action: transcribe:StartTranscriptionJob
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'aws:RequestedRegion': !Ref 'AWS::Region'
+                    'transcribe:OutputBucketName': !Ref InvitationsBucket
+                  StringLike: {'transcribe:OutputKey': 'transcripts/*'}
+              - Effect: Allow
+                Action: transcribe:GetTranscriptionJob
+                Resource: '*'
+                Condition:
+                  StringEquals: {'aws:RequestedRegion': !Ref 'AWS::Region'}
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt TranscribeDataRole.Arn
+                Condition:
+                  StringEquals: {'iam:PassedToService': transcribe.amazonaws.com}
+              - !If
+                - UseBedrock
+                - {Effect: Allow, Action: 'bedrock:InvokeModel', Resource: !Ref BedrockResourceArns}
+                - !Ref 'AWS::NoValue'
+              - !If
+                - UseGroq
+                - {Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref GroqSecretArn}
+                - !Ref 'AWS::NoValue'
+
+  FestivalsFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-FestivalsFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt WorkspaceTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:Query]
+                Resource: !GetAtt EventsTable.Arn
+
+  GiftsFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-GiftsFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource: !GetAtt WorkspaceTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !GetAtt EventsTable.Arn
+
+  NavigationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-NavigationFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt WorkspaceTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:ConditionCheckItem, dynamodb:PutItem]
+                Resource: !GetAtt EventsTable.Arn
+              - Effect: Allow
+                Action: geo-places:Geocode
+                Resource: !Sub 'arn:${AWS::Partition}:geo-places:${AWS::Region}::provider/default'
+              - Effect: Allow
+                Action: geo-routes:CalculateRoutes
+                Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'
+
+  RemindersFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-RemindersFunctionRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource: !GetAtt WorkspaceTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !GetAtt EventsTable.Arn
+
+  ReminderReconciliationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ReminderReconciliationRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource: !GetAtt WorkspaceTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem, dynamodb:Query, dynamodb:PutItem]
+                Resource: !GetAtt EventsTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:DescribeStream, dynamodb:ListStreams]
+                Resource: [!GetAtt EventsTable.StreamArn, !GetAtt WorkspaceTable.StreamArn]
+
+  NotificationDispatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-NotificationDispatchRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+                Resource: !GetAtt WorkspaceTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !GetAtt EventsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub '${WorkspaceTable.Arn}/index/DueIndex'
+              - !If
+                - HasNotificationEmail
+                - Effect: Allow
+                  Action: ses:SendEmail
+                  Resource: !Ref NotificationIdentityArn
+                  Condition:
+                    StringEquals: {'ses:FromAddress': !Ref NotificationFrom}
+                - !Ref 'AWS::NoValue'
+
+  ExtractionWorkflowRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ExtractionWorkflowRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: states.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ExtractionWorker.Arn
+
+  NotificationScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-NotificationScheduleRole'
+      Path: /jashn-mate-events/
+      PermissionsBoundary: !Ref RuntimePermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
             Condition:
-              StringLike: {'cloudformation:ChangeSetName': 'samcli-deploy*'}
-          - Sid: PassOnlyApplicationCloudFormationRole
-            Effect: Allow
-            Action: iam:PassRole
-            Resource:
-              - !GetAtt CloudFormationExecutionRole.Arn
-            Condition:
-              StringEquals: {'iam:PassedToService': cloudformation.amazonaws.com}
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+              ArnEquals:
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/default'
+      Policies:
+        - PolicyName: Runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt NotificationDispatch.Arn
 
 Outputs:
-  DeploymentArtifactBucketName:
-    Value: !Ref DeploymentArtifacts
-  CloudFormationExecutionRoleArn:
-    Value: !GetAtt CloudFormationExecutionRole.Arn
-  GitHubDeployRoleArn:
-    Value: !GetAtt GitHubDeployRole.Arn
-  RuntimePermissionsBoundaryArn:
-    Value: !Ref RuntimeBoundary
-  DeveloperDeploymentPolicyArn:
-    Value: !Ref DeploymentClientPolicy
+  ApiId:
+    Value: !Ref EventApi
+  WorkspaceTableName:
+    Value: !Ref WorkspaceTable
+  LocationRegion:
+    Value: !Ref 'AWS::Region'
+  NavigationMapKeyName:
+    Condition: CreateMapKey
+    Value: !Ref NavigationMapKey
+  ApiBaseUrl:
+    Value: !GetAtt EventApi.ApiEndpoint
+  EventsTableName:
+    Value: !Ref EventsTable
+  ExtractionJobsTableName:
+    Value: !Ref ExtractionJobsTable
+  UploadBucketName:
+    Value: !Ref InvitationsBucket
+  ExtractionWorkflowArn:
+    Value: !Ref ExtractionWorkflow

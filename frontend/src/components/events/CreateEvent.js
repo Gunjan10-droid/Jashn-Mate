@@ -6,6 +6,7 @@ import { z } from "zod";
 import Button from "@/components/ui/Button";
 import { emptyEvent } from "@/lib/event-schema.mjs";
 import { useEventAccess, useEventMutation } from "@/hooks/useEvents";
+import { useWorkspaceQuery } from "@/hooks/useWorkspace";
 import { createEvent } from "@/services/events.service";
 import EventForm from "./EventForm";
 import InvitationInput from "./InvitationInput";
@@ -13,6 +14,7 @@ import InvitationInput from "./InvitationInput";
 export default function CreateEvent({ initialDate }) {
   const router = useRouter();
   const access = useEventAccess();
+  const preferences = useWorkspaceQuery(["preferences"], access.connected ? "/me" : null);
   const mutation = useEventMutation(createEvent);
   const [draft, setDraft] = useState(() => ({ ...emptyEvent, date: z.iso.date().safeParse(initialDate).success ? initialDate : "" }));
   const [sourceType, setSourceType] = useState("manual");
@@ -39,7 +41,7 @@ export default function CreateEvent({ initialDate }) {
       <div><Button href="/dashboard/events">All events</Button></div>
       <h1 className="text-2xl font-semibold">Create event</h1>
       <InvitationInput access={{ ...access, ready: access.ready && !access.local }} onApply={apply} />
-      <EventForm draft={draft} onChange={setDraft} onSave={save} busy={mutation.isPending}
+      <EventForm draft={{ ...draft, timeZone: draft.timeZone || preferences.data?.timeZone || "" }} onChange={setDraft} onSave={save} busy={mutation.isPending}
         error={mutation.error} disabled={!access.ready} />
     </div>
   );

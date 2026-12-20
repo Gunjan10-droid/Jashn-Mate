@@ -1,6 +1,6 @@
 import {
   Bell, CalendarDays, CalendarRange, ClipboardList, Gift, LayoutDashboard,
-  MapPin, MessageCircle, TreePine,
+  MapPin, MessageCircle, Settings, TreePine,
 } from "lucide-react";
 import { modules } from "@/lib/modules";
 
@@ -12,13 +12,15 @@ const details = {
   gifts: { label: "Gift Management", icon: Gift, ready: true },
   navigation: { label: "Navigation", icon: MapPin, ready: true },
   reminders: { label: "Reminders", icon: Bell, ready: true },
-  santa: { label: "AI/Santa Assistant", icon: MessageCircle },
+  assistant: { label: "AI Assistant", icon: MessageCircle, ready: true },
+  settings: { label: "Settings", icon: Settings, ready: true },
+  santa: { label: "Secret Santa", icon: MessageCircle },
 };
 
 export const dashboardLinks = Object.fromEntries(
   Object.entries(details).map(([id, detail]) => {
     const feature = modules.find((item) => item.id === id);
-    const href = feature ? "/dashboard/" + feature.id : null;
+    const href = feature || id === "assistant" || id === "settings" ? "/dashboard/" + id : null;
     return [id, { ...detail, href, available: Boolean(detail.ready && href) }];
   }),
 );

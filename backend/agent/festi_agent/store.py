@@ -317,9 +317,9 @@ class Store:
         session = self.get_session(session_id, user_id)
         return list(session.get("messages", [])) if session else []
 
-    def get_session_state(self, session_id: str) -> dict[str, Any]:
-        session = self._data["sessions"].get(session_id)
-        return copy.deepcopy(session.get("state", {})) if session else {}
+    def get_session_state(self, session_id: str, user_id: str) -> dict[str, Any]:
+        session = self.get_session(session_id, user_id)
+        return session.get("state", {}) if session else {}
 
     def set_session_state(self, session_id: str, user_id: str, state: dict[str, Any]) -> None:
         with self._lock:
@@ -327,6 +327,8 @@ class Store:
                 session_id,
                 {"user_id": user_id, "messages": [], "state": {}, "created_at": iso(now_in())},
             )
+            if session["user_id"] != user_id:
+                return
             session["state"] = state
             session["updated_at"] = iso(now_in())
             self._save()
@@ -339,6 +341,8 @@ class Store:
                 session_id,
                 {"user_id": user_id, "messages": [], "state": {}, "created_at": iso(now_in())},
             )
+            if session["user_id"] != user_id:
+                return
             session["messages"].extend(copy.deepcopy(messages))
             session["messages"] = session["messages"][-80:]
             session["updated_at"] = iso(now_in())
