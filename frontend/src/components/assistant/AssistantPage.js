@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEventAccess, useEvents } from "@/hooks/useEvents";
 import { useWorkspaceMutation, useWorkspaceQuery } from "@/hooks/useWorkspace";
 import { workspaceRequest } from "@/services/workspace";
@@ -33,46 +34,69 @@ export default function AssistantPage({ initial }) {
   const [year, setYear] = useState(text(initial.year));
   const [festivalGift, setFestivalGift] = useState(initial.kind === "gift" && Boolean(initial.festivalId));
   const [festivalId, setFestivalId] = useState(text(initial.festivalId));
-  const [sessionId, setSessionId] = useState(text(initial.session));
+  const [fresh, setFresh] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState(text(initial.session));
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState("chat");
   const [voice, setVoice] = useState(false);
-  const [saved, setSaved] = useState({});
+  const client = useQueryClient();
   const attempt = useRef(null);
   const festivalPath = year && (kind === "festival" || (kind === "gift" && festivalGift)) ? "/festivals?year=" + encodeURIComponent(year) : null;
   const catalog = useWorkspaceQuery(["festivals", year], festivalPath);
-  const sessions = useWorkspaceQuery(["assistant-session", sessionId], sessionId ? "/assistant/sessions/" + sessionId : null,
+  const isFestival = kind === "festival" || (kind === "gift" && festivalGift);
+  const target = isFestival ? { kind, festivalId, year: Number(year), ...(kind === "gift" && giftId && { giftId }) }
+    : { kind, eventId, ...(kind === "gift" && giftId && { giftId }) };
+  const validTarget = isFestival ? Boolean(festivalId && Number(year) >= 1900 && Number(year) <= 2100) : Boolean(eventId);
+  const targetKey = JSON.stringify(target);
+  const queryKey = ["assistant-session", targetKey, activeSessionId];
+  const sessionPath = activeSessionId ? "/assistant/sessions/" + encodeURIComponent(activeSessionId)
+    : "/assistant/sessions/current?target=" + encodeURIComponent(targetKey);
+  const sessions = useWorkspaceQuery(queryKey, validTarget && !fresh ? sessionPath : null,
     { enabled: access.connected, retry: false });
-  const turns = useWorkspaceMutation((body) => workspaceRequest("/assistant/turns", {
-    method: "POST", body, timeoutMs: 28_000,
-  }), [["assistant-session"]]);
+  const turns = useMutation({
+    mutationFn: (body) => workspaceRequest("/assistant/turns", { method: "POST", body, timeoutMs: 29_000 }),
+  });
   const confirm = useWorkspaceMutation((id) => workspaceRequest("/assistant/drafts/" + id + "/confirm", {
     method: "POST", body: { confirm: true },
-  }), [["events"], ["dashboard"], ["gifts"], ["festival-plan"], ["reminders"], ["notifications"]]);
+  }), [["assistant-session"], ["events"], ["calendar"], ["festivals"], ["gifts"], ["gift-targets"], ["festival-plan"], ["reminders"], ["notifications"]]);
 
-  function clearConversation() {
-    setSessionId("");
-    setSaved({});
+  function clearConversation(startFresh = false) {
+    setActiveSessionId("");
+    setFresh(startFresh);
+    setMessage("");
     attempt.current = null;
     turns.reset();
+    confirm.reset();
   }
 
   function submit(event) {
     event.preventDefault();
-    if (turns.isPending || !message.trim()) return;
-    const target = kind === "festival" || (kind === "gift" && festivalGift) ? { kind, festivalId, year: Number(year), ...(giftId && kind === "gift" && { giftId }) }
-      : { kind, eventId, ...(kind === "gift" && giftId && { giftId }) };
+    if (turns.isPending || sessions.isLoading || sessions.isError || !validTarget || !message.trim()) return;
     const signature = JSON.stringify({ message, mode, target });
     if (attempt.current?.signature !== signature) attempt.current = {
-      signature, id: crypto.randomUUID(), sessionId: sessionId || crypto.randomUUID(),
+      signature, id: crypto.randomUUID(), sessionId: sessions.data?.id || activeSessionId || crypto.randomUUID(),
     };
-    const { id, sessionId: idOfSession } = attempt.current;
-    turns.mutate({ id, sessionId: idOfSession, message, target, mode }, {
-      onSuccess: () => { setSessionId(idOfSession); setMessage(""); attempt.current = null; },
+    const { id, sessionId } = attempt.current;
+    turns.mutate({ id, sessionId, message, target, mode }, {
+      onSuccess: (entry) => {
+        const drafts = Object.fromEntries(Object.entries(sessions.data?.drafts ?? {}).map(([key, status]) =>
+          [key, entry.draftId && status === "pending" ? "superseded" : status]));
+        if (entry.draftId) drafts[entry.draftId] = "pending";
+        client.setQueryData(["assistant-session", targetKey, sessionId], {
+          ...sessions.data, id: sessionId, history: [...(sessions.data?.history ?? []).filter((turn) => turn.id !== entry.id), entry], drafts,
+        });
+        setActiveSessionId(sessionId);
+        setFresh(false);
+        setMessage("");
+        attempt.current = null;
+        client.invalidateQueries({ queryKey: ["assistant-session", targetKey] });
+      },
     });
   }
 
-  const history = sessions.data?.history ?? (turns.data ? [turns.data] : []);
+  const history = fresh ? [] : sessions.data?.history ?? [];
+  const savedHref = kind === "gift" ? "/dashboard/gifts?target=" + encodeURIComponent(isFestival ? "FESTIVAL#" + year + "#" + festivalId : eventId)
+    : isFestival ? "/dashboard/planner/festivals/" + festivalId + "/" + year : "/dashboard/planner/" + eventId;
   return <div className="grid gap-5">
     <h1 className="text-2xl font-semibold">AI Assistant</h1>
     {!access.connected || !access.ready ? <EventAccessNotice {...access} /> : <Card className="jm-panel">
@@ -105,42 +129,52 @@ export default function AssistantPage({ initial }) {
               <option key={event.id} value={event.id}>{event.name} · {event.date}</option>)}
           </Field>}
           <Field as="select" label="Action" value={mode} onChange={(event) => setMode(event.target.value)}>
-            <option value="chat">Discuss this plan</option>
+            <option value="chat">Plan or refine</option>
             <option value="research">Research a public question</option>
-            <option value="draft">Prepare a plan for review</option>
           </Field>
           {mode === "research" && <p className="jm-muted">Enter a public search question. Avoid including private names or addresses.</p>}
           <Field as="textarea" label="Message" required rows={4} maxLength={3000}
             value={message} onChange={(event) => setMessage(event.target.value)} />
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" variant="primary">Send</Button>
+            <Button type="submit" variant="primary" disabled={!validTarget || sessions.isLoading || sessions.isError}>Send</Button>
             <Button onClick={() => setVoice(!voice)} aria-expanded={voice}>Voice input</Button>
-            {sessionId && <Button onClick={clearConversation}>New conversation</Button>}
+            {sessions.data?.id && !fresh && <Button onClick={() => clearConversation(true)}>New conversation</Button>}
+            {fresh && <Button onClick={() => clearConversation()}>Resume previous conversation</Button>}
           </div>
         </fieldset>
       </form>
-      {voice && <PlanVoice onText={setMessage} />}
+      {voice && !turns.isPending && <PlanVoice onText={setMessage} />}
+      {sessions.isLoading && <p role="status">Loading conversation…</p>}
       {turns.isPending && <p role="status">Working on your request…</p>}
-      <EventError error={turns.error ?? confirm.error ?? sessions.error} />
+      <EventError error={turns.error ?? confirm.error ?? sessions.error} reload={sessions.isError ? () => sessions.refetch() : undefined} />
       <ol className="grid gap-4">
         {history.map((entry) => <li key={entry.id} className="grid gap-2 border-t pt-3">
           <p className="font-semibold">{entry.question}</p>
           <p className="whitespace-pre-wrap">{entry.text}</p>
-          {entry.mode === "research" && !(entry.sources?.length) && <p className="jm-muted">
-            This response did not include separate source metadata. Check the provider references before relying on current facts.
-          </p>}
+          {entry.researchUnavailable && <p className="jm-muted">Public search is unavailable. Recommendations are general guidance.</p>}
+          {entry.researchText && <details>
+            <summary className="cursor-pointer font-medium">Public research findings</summary>
+            <p className="mt-2 whitespace-pre-wrap">{entry.researchText}</p>
+          </details>}
+          {entry.draftWarning && <p className="jm-muted">{entry.draftWarning}</p>}
           {entry.sources?.length > 0 && <ul aria-label="Research sources">
             {entry.sources.map((source) => <li key={source.url}>
               <a className="underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
             </li>)}
           </ul>}
-          {entry.draftId && <>
+          {entry.draftId && sessions.data?.drafts?.[entry.draftId] === "saved" && <div className="flex flex-wrap items-center gap-2">
+            <p role="status">{kind === "gift" ? "Gift saved." : "Plan saved."}</p>
+            <Button href={savedHref}>{kind === "gift" ? "View saved gifts" : "View saved plan"}</Button>
+          </div>}
+          {entry.draftId && sessions.data?.drafts?.[entry.draftId] === "pending" && <details className="rounded-md border border-[var(--jm-line)] p-3">
+            <summary className="cursor-pointer font-medium">{kind === "gift" ? "Review gift proposal" : "Review proposed plan"}</summary>
             <PlanFields value={entry.changes} />
-            <div><Button disabled={saved[entry.draftId] || confirm.isPending}
-              onClick={() => confirm.mutate(entry.draftId, { onSuccess: () => setSaved((current) => ({ ...current, [entry.draftId]: true })) })}>
-              {saved[entry.draftId] ? "Saved" : "Confirm and save"}
+            <div className="mt-2"><Button variant="primary" disabled={confirm.isPending || turns.isPending}
+              onClick={() => confirm.mutate(entry.draftId)}>
+              {kind === "gift" ? "Confirm and save gift" : "Confirm and save plan"}
             </Button></div>
-          </>}
+          </details>}
+          {entry.draftId && sessions.data?.drafts?.[entry.draftId] === "superseded" && <p className="jm-muted">Revised in a later message.</p>}
         </li>)}
       </ol>
     </Card>}

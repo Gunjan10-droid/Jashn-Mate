@@ -129,7 +129,7 @@ export async function groqTranscription(bytes, mime, extension, model) {
   return data.text;
 }
 
-async function groq(config, { system, input, schema, research }) {
+async function groq(config, { system, input, schema, research, timeoutMs }) {
   const data = await groqRequest("chat/completions", JSON.stringify({
     model: config.model,
     messages: [{ role: "system", content: system }, { role: "user", content: input }],
@@ -137,12 +137,12 @@ async function groq(config, { system, input, schema, research }) {
     reasoning_effort: "low",
     ...(schema && { response_format: { type: "json_schema", json_schema: { name: "workspace_result", strict: true, schema } } }),
     ...(research && { tool_choice: "required", tools: [{ type: "browser_search" }] }),
-  }), research ? 22_000 : 18_000);
+  }), timeoutMs ?? (research ? 22_000 : 18_000));
   const message = data?.choices?.[0]?.message;
   return { text: message?.content, sources: sourceList(message?.annotations), provider: "groq" };
 }
 
-async function bedrock(config, { system, input, schema, research }) {
+async function bedrock(config, { system, input, schema, research, timeoutMs }) {
   if (research && !config.grounding) {
     throw new HttpError(503, "RESEARCH_UNAVAILABLE", "Live research is not configured for this Bedrock deployment.");
   }
@@ -153,7 +153,7 @@ async function bedrock(config, { system, input, schema, research }) {
     messages: [{ role: "user", content: [{ text: input }] }],
     inferenceConfig: { maxTokens: 3200 },
     ...(research && { toolConfig: { tools: [{ systemTool: { name: groundingTool } }] } }),
-  }), { abortSignal: AbortSignal.timeout(22_000) });
+  }), { abortSignal: AbortSignal.timeout(timeoutMs ?? 22_000) });
   const blocks = result.output?.message?.content ?? [];
   return {
     text: blocks.map((block) => block.text ?? block.citationsContent?.content?.map(({ text }) => text).join("") ?? "").join(""),

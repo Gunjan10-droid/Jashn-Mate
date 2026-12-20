@@ -4,6 +4,7 @@ import { database } from "../shared/dynamo.mjs";
 import { scheduled, reminderDue, reminderMessage, nextWeeklyDigest } from "../shared/reminder-rules.mjs";
 import { readRecord, saveRecord, table, versionGuard, workspaceKey } from "../shared/workspace.mjs";
 import { listEvents } from "../events/store.mjs";
+import { readPreferences } from "../profile/handler.mjs";
 import { eventItem, giftsFor, festivalReminderContext } from "./reconcile.mjs";
 
 const ses = new SESv2Client({ region: process.env.NOTIFICATION_SES_REGION || process.env.AWS_REGION });
@@ -20,11 +21,12 @@ async function due(bucket, now) {
 async function deliver(row, now) {
   const current = await readRecord(row.userId, row.sk);
   if (!current || current.dueBucket !== "REMINDER" || current.dueAt > now) return;
-  const { event, gifts } = current.festivalKey ? await festivalReminderContext(row.userId, current.festivalKey)
-    : { event: await eventItem(row.userId, current.eventId), gifts: await giftsFor(row.userId, current.eventId) };
-  const next = reminderDue(current, event, gifts, now);
+  const [event, gifts, preferences] = current.festivalKey
+    ? await festivalReminderContext(row.userId, current.festivalKey).then((context) => [context.event, context.gifts, context.preferences])
+    : await Promise.all([eventItem(row.userId, current.eventId), giftsFor(row.userId, current.eventId), readPreferences(row.userId)]);
+  const next = reminderDue(current, event, gifts, now, preferences);
   if (next !== current.dueAt) {
-    await saveRecord(row.userId, row.sk, scheduled(current, event, gifts, now), current.version);
+    await saveRecord(row.userId, row.sk, scheduled(current, event, gifts, now, preferences), current.version);
     return;
   }
 
@@ -33,14 +35,14 @@ async function deliver(row, now) {
   const id = current.id + "@" + occurrence;
   const notice = {
     ...workspaceKey(row.userId, "NOTICE#" + createdAt + "#" + id), id,
-    eventId: current.festivalKey ? null : event.id, type: current.type, message: reminderMessage(current, event),
+    eventId: current.festivalKey ? null : event.id, type: current.type, message: reminderMessage(current, event, preferences),
     createdAt, read: false, version: 1, expiresAt: Math.floor(now / 1000) + 90 * 86_400,
     ...(current.emailAddress && process.env.NOTIFICATION_FROM && {
       dueBucket: "EMAIL", dueAt: now, emailAddress: current.emailAddress, emailStatus: "pending", emailAttempts: 0,
     }),
   };
   const updated = scheduled({ ...current, lastSentAt: createdAt, lastSentOccurrence: occurrence,
-    version: current.version + 1 }, event, gifts, now);
+    version: current.version + 1 }, event, gifts, now, preferences);
   try {
     await database.send(new TransactWriteCommand({ TransactItems: [
       { ConditionCheck: { TableName: current.festivalKey ? table : process.env.EVENTS_TABLE,

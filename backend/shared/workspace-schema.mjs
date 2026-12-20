@@ -33,4 +33,11 @@ export const festivalPlanSchema = z.strictObject({
   budget: money,
   status: z.enum(["draft", "planned", "completed"]),
   giftRequired: z.boolean().optional(),
+  attendanceTime: z.iso.time({ precision: -1 }).nullable().optional(),
+  departureTime: travelFields.departureTime,
+  attendanceStatus: travelFields.attendanceStatus,
+  pickup: travelFields.pickup,
+  destination: travelFields.destination,
+}).refine(({ attendanceTime, departureTime }) => !departureTime || (attendanceTime && departureTime < attendanceTime), {
+  path: ["departureTime"], message: "Choose a departure time before attendance.",
 });

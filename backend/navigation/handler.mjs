@@ -26,7 +26,7 @@ async function calculate({ origin, destination, mode }) {
   }));
   const route = result.Routes?.[0];
   const line = route?.Legs?.flatMap((leg) => leg.Geometry?.LineString ?? []) ?? [];
-  if (!Number.isFinite(route?.Summary?.Distance) || !Number.isFinite(route.Summary.Duration) || line.length < 2) {
+  if (!Number.isFinite(route?.Summary?.Distance) || !Number.isFinite(route.Summary.Duration) || line.length < 2 || line.some((point) => !coordinates.safeParse(point).success)) {
     throw new HttpError(422, "ROUTE_UNAVAILABLE", "No route was found for those locations and travel mode.");
   }
   return { line, distance: route.Summary.Distance, seconds: route.Summary.Duration, destination,

@@ -14,5 +14,5 @@ export default function AssistantAction({ kind, target, eventId, festival }) {
     params.set("eventId", eventId ?? target);
     if (kind === "gift" && target !== eventId) params.set("giftId", target);
   }
-  return <Button href={"/dashboard/assistant?" + params}>Plan with AI</Button>;
+  return <Button href={"/dashboard/assistant?" + params} variant="primary">{kind === "gift" ? "Plan gifts with AI" : "Plan with AI"}</Button>;
 }

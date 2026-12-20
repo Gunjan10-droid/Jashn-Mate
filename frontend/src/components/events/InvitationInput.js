@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import Image from "next/image";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Button from "@/components/ui/Button";
@@ -73,6 +73,14 @@ export default function InvitationInput({ access, onApply }) {
     onError: (_, id) => queryClient.invalidateQueries({ queryKey: ["event-extraction", id], exact: true }),
   });
   const job = query.data;
+  const applied = useRef(null);
+  const applyResult = useEffectEvent((result, sourceType) => onApply(result, sourceType));
+  useEffect(() => {
+    if (job?.status === "succeeded" && applied.current !== job.id) {
+      applied.current = job.id;
+      applyResult(job.result, job.sourceType);
+    }
+  }, [job]);
   const running = Boolean(progress || (jobId && !query.isError && !terminalStatuses.includes(job?.status)));
   const { file, previewUrl } = selections[method] ?? {};
   const type = fileTypes[method];
@@ -251,13 +259,7 @@ export default function InvitationInput({ access, onApply }) {
               {job?.status === "cancelled" && <p role="status">Extraction cancelled.</p>}
               {job?.status === "failed" && <p className="jm-error" role="alert">{job.message}</p>}
               {job?.status === "succeeded" && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <p role="status">Extraction finished. Review the details before saving.</p>
-                  <Button disabled={cancel.isPending} onClick={() => {
-                    onApply(job.result, job.sourceType);
-                    setJobId(null);
-                  }}>Use extracted details</Button>
-                </div>
+                <p role="status">Invitation details are in the form below. Review and edit them before saving.</p>
               )}
             </form>
           )}

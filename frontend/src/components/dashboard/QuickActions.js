@@ -4,7 +4,7 @@ import Button from "@/components/ui/Button";
 import { dashboardLinks } from "@/lib/dashboard-navigation";
 
 const actions = [
-  { label: "Create an event", icon: CalendarPlus, href: "/dashboard/events/create" },
+  { label: "Create Event", icon: CalendarPlus, href: "/dashboard/events/create" },
   { label: "View calendar", icon: dashboardLinks.calendar.icon, href: dashboardLinks.calendar.href },
   { label: "Open event planning", icon: dashboardLinks.planner.icon, href: dashboardLinks.planner.href },
 ];

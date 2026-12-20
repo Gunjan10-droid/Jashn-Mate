@@ -16,7 +16,7 @@ import PlanVoice from "./PlanVoice";
 
 const listFields = [["activities", "Activities and itinerary"], ["shopping", "Shopping requirements"],
   ["places", "Places to visit"], ["destinations", "Travel destinations"]];
-const empty = { version: 0, notes: "", activities: [], shopping: [], places: [], destinations: [], budget: null, status: "draft" };
+const empty = { version: 0, attendanceTime: null, departureTime: null, attendanceStatus: "undecided", pickup: "", destination: "", notes: "", activities: [], shopping: [], places: [], destinations: [], budget: null, status: "draft" };
 
 function FestivalEditor({ festival, year, initial, path, reload }) {
   const [draft, setDraft] = useState(() => ({
@@ -24,7 +24,7 @@ function FestivalEditor({ festival, year, initial, path, reload }) {
     ...Object.fromEntries(listFields.map(([key]) => [key, (initial?.[key] ?? []).join("\n")])),
   }));
   const [error, setError] = useState("");
-  const saved = useWorkspaceMutation((body) => workspaceRequest(path, { method: "PUT", body }), [["festival-plan"], ["festivals"], ["gift-targets"]]);
+  const saved = useWorkspaceMutation((body) => workspaceRequest(path, { method: "PUT", body }), [["festival-plan"], ["festivals"], ["gift-targets"], ["reminders"], ["notifications"]]);
   const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
 
   function submit(event) {
@@ -38,15 +38,31 @@ function FestivalEditor({ festival, year, initial, path, reload }) {
     }
     setError("");
     const body = { giftRequired: draft.giftRequired ?? false, version: draft.version, notes: draft.notes, status: draft.status, budget: draft.budget === "" ? null : draft.budget, ...lists };
-    saved.mutate(body, { onSuccess: (response) => update("version", response.plan.version) });
+    const travel = { attendanceTime: draft.attendanceTime, departureTime: draft.departureTime,
+      attendanceStatus: draft.attendanceStatus, pickup: draft.pickup, destination: draft.destination };
+    saved.mutate({ ...body, ...travel }, { onSuccess: (response) => update("version", response.plan.version) });
   }
 
   return <Card className="jm-panel">
     <div className="mb-4 grid gap-2">
-      <AssistantAction kind="festival" target={festival.id + ":" + year} />
+      <div className="flex flex-wrap gap-2">
+        <AssistantAction kind="festival" target={festival.id + ":" + year} />
+        <Button href="/dashboard/reminders#reminder-preferences">Reminder preferences</Button>
+        {(saved.data?.plan.giftRequired ?? initial?.giftRequired) && <Button
+          href={"/dashboard/gifts?target=" + encodeURIComponent("FESTIVAL#" + year + "#" + festival.id)}>Continue to Gift Planning</Button>}
+      </div>
       <PlanVoice onText={(text) => setDraft((current) => ({ ...current, notes: [current.notes, text].filter(Boolean).join("\n").slice(0, 3000) }))} />
     </div>
     <form onSubmit={submit} className="grid gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Venue or destination" maxLength={500} value={draft.destination} onChange={(e) => update("destination", e.target.value)} />
+        <Field label="Pickup or departure location" maxLength={500} value={draft.pickup} onChange={(e) => update("pickup", e.target.value)} />
+        <Field type="time" label="Attendance time" value={draft.attendanceTime ?? ""} onChange={(e) => update("attendanceTime", e.target.value || null)} />
+        <Field type="time" label="Planned departure" value={draft.departureTime ?? ""} onChange={(e) => update("departureTime", e.target.value || null)} />
+        <Field as="select" label="Attendance status" value={draft.attendanceStatus} onChange={(e) => update("attendanceStatus", e.target.value)}>
+          <option value="undecided">Undecided</option><option value="attending">Attending</option><option value="attended">Attended</option><option value="skipping">Skipping</option>
+        </Field>
+      </div>
       <Field as="textarea" label="Planning notes" rows={4} maxLength={3000} value={draft.notes} onChange={(e) => update("notes", e.target.value)} />
       <div className="grid gap-3 sm:grid-cols-2">
         {listFields.map(([key, label]) => <Field key={key} as="textarea" label={label + " (one per line)"} rows={3}
@@ -75,7 +91,7 @@ export default function FestivalPlanPage({ festivalId, year }) {
   const [revision, setRevision] = useState(0);
 
   return <div className="grid gap-5">
-    <div><Button href="/dashboard/planner">All plans</Button></div>
+    <div><Button href="/dashboard/planner?view=festivals">Seasonal Celebrations</Button></div>
     {!festival ? <h1 className="text-2xl font-semibold">Festival date unavailable</h1> : <>
       <div className="border-s-4 ps-3" style={{ borderInlineStartColor: themes[festival.theme]?.accent }}>
         <h1 className="text-2xl font-semibold">{festival.name}</h1><p className="jm-muted">{formatDate(festival.date)}</p>

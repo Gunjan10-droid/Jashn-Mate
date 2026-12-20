@@ -49,14 +49,14 @@ const { handler: planner } = await import("../planner/handler.mjs");
 const { handler: festivals } = await import("../festival/handler.mjs");
 const { handler: gifts } = await import("../gifts/handler.mjs");
 const { handler: reminders } = await import("../reminders/handler.mjs");
-const { reconcileForEvent } = await import("../reminders/reconcile.mjs");
+const { reconcileForEvent, streamHandler } = await import("../reminders/reconcile.mjs");
 const { handler: navigation } = await import("../navigation/handler.mjs");
 const { handler: extraction } = await import("../events/extraction-api.mjs");
 const { handler: assistant } = await import("../assistant/handler.mjs");
 const { handler: profile, defaultPreferences } = await import("../profile/handler.mjs");
 const { infer } = await import("../shared/ai.mjs");
 const { routeProgress } = await import("../shared/travel.mjs");
-const { nextWeeklyDigest } = await import("../shared/reminder-rules.mjs");
+const { nextWeeklyDigest, reminderDue } = await import("../shared/reminder-rules.mjs");
 const { handler: extractionWorker } = await import("../events/extraction-worker.mjs");
 
 const tables = new Map();
@@ -751,4 +751,163 @@ test("PDF limits and unsupported media fail before provider requests", async () 
     Buffer.alloc(3 * 1024 ** 2)), { code: "FILE_TOO_LARGE" });
   await assert.rejects(readDirectMedia({ sourceType: "audio", mediaProvider: "groq", extension: "ogg" },
     Buffer.from("OggS invalid format")), { code: "INVITATION_UNREADABLE" });
+});
+
+test("assistant keeps event follow-ups in one owned conversation and persists only the confirmed revision", async (t) => {
+  const event = await create({ venue: "Cedar Hall", description: "Bring a reusable plate." });
+  const target = { kind: "event", eventId: event.id };
+  const sessionId = randomUUID();
+  const submit = (message, id = randomUUID()) => request(assistant, "POST /assistant/turns", {
+    body: { id, sessionId, mode: "chat", target, message },
+  });
+  const resume = (owner) => request(assistant, "GET /assistant/sessions/{sessionId}", {
+    owner, path: { sessionId: "current" }, query: { target: JSON.stringify(target) },
+  });
+  const save = (draftId) => request(assistant, "POST /assistant/drafts/{draftId}/confirm", { path: { draftId }, body: { confirm: true } });
+  assert.equal((await resume(user)).data, null);
+  const model = t.mock.method(BedrockRuntimeClient.prototype, "send", async ({ input }) => {
+    const prompt = JSON.parse(input.messages[0].content[0].text);
+    assert.equal(prompt.context.venue, "Cedar Hall");
+    assert.equal(prompt.context.description, "Bring a reusable plate.");
+    const ordinal = prompt.conversation.length;
+    if (ordinal) assert.match(prompt.conversation[0].question, /3000/);
+    const changes = ordinal ? { notes: "Prepare snacks at 17:00" } : { notes: "Dinner at 19:00", budget: 3000, activities: ["Dinner"] };
+    return { output: { message: { content: [{ text: JSON.stringify({ answer: "Book the room, prepare food, and review the cost.", changes }) }] } } };
+  });
+  const first = await submit("Plan dinner for Rs. 3000.");
+  assert.equal(first.status, 200);
+  assert.equal((await resume(user)).data.id, sessionId);
+  assert.equal((await resume(other)).status, 404);
+  const revised = await submit("Add snacks at five.");
+  assert.equal(revised.status, 200);
+  assert.equal((await submit("Add snacks at five.", revised.data.id)).data.draftId, revised.data.draftId);
+  assert.equal(model.mock.callCount(), 2);
+  assert.equal((await save(first.data.draftId)).status, 409);
+  assert.equal((await request(events, "GET /events/{eventId}", { path: { eventId: event.id } })).data.plan, null);
+  assert.equal((await save(revised.data.draftId)).status, 200);
+  assert.equal((await save(revised.data.draftId)).status, 200);
+  const result = await resume(user);
+  assert.equal(result.data.history.length, 2);
+  assert.equal(result.data.drafts[first.data.draftId], "superseded");
+  assert.equal(result.data.drafts[revised.data.draftId], "saved");
+  const stored = await request(events, "GET /events/{eventId}", { path: { eventId: event.id } });
+  assert.equal(stored.data.plan.notes, "Prepare snacks at 17:00");
+  assert.deepEqual(stored.data.plan.activities, ["Dinner"]);
+  assert.equal(stored.data.plan.budget, 3000);
+});
+
+test("seasonal and gift drafts save to the intended workspace and purchase reconciles reminders", async (t) => {
+  const event = await create({ giftRequired: true });
+  const festivalTarget = { kind: "festival", festivalId: "christmas", year: 2050 };
+  const giftTarget = { kind: "gift", eventId: event.id };
+  t.mock.method(BedrockRuntimeClient.prototype, "send", async ({ input }) => {
+    const prompt = JSON.parse(input.messages[0].content[0].text);
+    const festival = /christmas/i.test(prompt.context.name);
+    const changes = festival ? { notes: "Decorate and prepare a meal", activities: ["Decorate"], shopping: ["Paper stars"], budget: 3000 }
+      : { name: "Cookbook", recipient: "Mira", plannedBudget: 500, preference: "in-store" };
+    return { output: { message: { content: [{ text: JSON.stringify({ answer: "Use the suggested plan.", changes }) }] } } };
+  });
+  async function proposeAndSave(target) {
+    const draft = await request(assistant, "POST /assistant/turns", { body: {
+      id: randomUUID(), sessionId: randomUUID(), mode: "chat", target, message: "Give me a plan.",
+    } });
+    assert.equal(draft.status, 200);
+    assert.ok(draft.data.draftId);
+    const path = { draftId: draft.data.draftId };
+    assert.equal((await request(assistant, "POST /assistant/drafts/{draftId}/confirm", { path, body: { confirm: true } })).status, 200);
+    return draft.data.draftId;
+  }
+  await proposeAndSave(festivalTarget);
+  const festival = await request(festivals, "GET /festivals/{festivalId}/plan",
+    { query: { year: "2050" }, path: { festivalId: "christmas" } });
+  assert.equal(festival.data.plan.budget, 3000);
+  assert.deepEqual(festival.data.plan.shopping, ["Paper stars"]);
+  const giftId = await proposeAndSave(giftTarget);
+  const [record] = (await request(gifts, "GET /gifts")).data;
+  assert.equal(record.id, giftId);
+  assert.equal(record.recipient, "Mira");
+  assert.equal(record.eventId, event.id);
+  await reconcileForEvent(user, event.id);
+  const schedule = async () => (await request(reminders, "GET /reminders")).data.items.find((row) => row.type === "gift");
+  assert.ok((await schedule()).scheduledFor);
+  const { version, id, eventId, updatedAt, ...value } = record;
+  assert.equal((await request(gifts, "PATCH /gifts/{giftId}", {
+    path: { giftId }, body: { version, gift: { ...value, status: "purchased" } },
+  })).status, 200);
+  await reconcileForEvent(user, event.id);
+  assert.equal((await schedule()).scheduledFor, null);
+  assert.equal((await request(events, "GET /dashboard")).data.gifts.purchased, 1);
+});
+
+test("preference stream changes reschedule enabled reminders and stop disabled schedules", async () => {
+  const event = await create({ giftRequired: true });
+  const update = (version, fields) => request(profile, "PATCH /me/preferences", { body: {
+    version, preferences: { ...defaultPreferences, ...fields },
+  } });
+  assert.equal((await update(0, { dayBefore: true, giftFrequencyDays: 3 })).status, 200);
+  const processPreferences = () => streamHandler({ Records: [{ dynamodb: {
+    Keys: { userId: { S: user }, sk: { S: "PROFILE#PREFERENCES" } }, SequenceNumber: "1",
+  } }] });
+  assert.deepEqual(await processPreferences(), { batchItemFailures: [] });
+  let rows = (await request(reminders, "GET /reminders")).data.items;
+  assert.ok(rows.find(({ id }) => id === "pre-day-" + event.id)?.scheduledFor);
+  const rule = rows.find(({ type }) => type === "gift");
+  assert.ok(rule.scheduledFor);
+  const last = Date.parse("2050-12-18T03:30:00.000Z");
+  const due = reminderDue({ ...rule, dailyTime: "09:00", lastSentOccurrence: new Date(last).toISOString() },
+    event, [], last + 60_000, { giftFrequencyDays: 3 });
+  assert.equal(new Date(due).toISOString(), "2050-12-21T03:30:00.000Z");
+  assert.equal((await update(1, { eventReminders: false, giftReminders: false })).status, 200);
+  assert.deepEqual(await processPreferences(), { batchItemFailures: [] });
+  rows = (await request(reminders, "GET /reminders")).data.items;
+  assert.ok(rows.every((row) => !row.scheduledFor));
+});
+
+test("assistant isolates public research and returns a practical answer when search fails", async (t) => {
+  withEnvironment(t, { AI_PROVIDER: "groq", GROQ_API_KEY: "offline" });
+  const event = await create({ venue: "Private Cedar Hall" });
+  const target = { kind: "event", eventId: event.id };
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, request) => {
+    const body = JSON.parse(request.body);
+    if (body.tools) {
+      assert.equal(body.tools[0].type, "browser_search");
+      assert.doesNotMatch(JSON.stringify(body), /Private Cedar Hall|Aunt Meera/);
+      return Response.json({ error: { message: "provider unavailable" } }, { status: 503 });
+    }
+    const prompt = JSON.parse(body.messages[1].content);
+    assert.equal(prompt.context.venue, "Private Cedar Hall");
+    assert.match(prompt.research, /unavailable/);
+    assert.equal(body.response_format.json_schema.strict, true);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      answer: "Allocate INR 1000 to food and confirm availability directly.", changes: { notes: "Food allowance INR 1000" },
+    }) } }] });
+  });
+  const result = await request(assistant, "POST /assistant/turns", { body: {
+    target, mode: "chat", id: randomUUID(), sessionId: randomUUID(),
+    message: "Find current entertainment and plan Aunt Meera's celebration.",
+  } });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.researchUnavailable, true);
+  assert.match(result.data.text, /INR 1000/);
+  assert.ok(result.data.draftId);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("navigation preserves longitude-first route points for the map and rejects malformed provider geometry", async (t) => {
+  const origin = [77.209, 28.6139];
+  const destination = [77.23, 28.62];
+  let line = [origin, destination];
+  t.mock.method(GeoRoutesClient.prototype, "send", async ({ input }) => {
+    assert.deepEqual(input.Origin, origin);
+    assert.deepEqual(input.Destination, destination);
+    assert.equal(input.LegGeometryFormat, "Simple");
+    return { Routes: [{ Summary: { Distance: 2900, Duration: 540 }, Legs: [{ Geometry: { LineString: line } }] }] };
+  });
+  const estimate = () => request(navigation, "POST /navigation/route", { body: { origin, destination, mode: "Car" } });
+  const route = await estimate();
+  assert.equal(route.status, 200);
+  assert.deepEqual(route.data.line, [origin, destination]);
+  assert.equal(route.data.seconds, 540);
+  line = [origin, [77, 200]];
+  assert.equal((await estimate()).status, 422);
 });

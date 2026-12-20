@@ -88,7 +88,8 @@ function DayRoutes({ events }) {
 }
 
 function EventRoute({ event, demo, city }) {
-  const [pickup, setPickup] = useState(event.plan?.pickup || event.pickup || city || "");
+  const [pickupInput, setPickup] = useState(null);
+  const pickup = pickupInput ?? (event.plan?.pickup || event.pickup || city || "");
   const [destination, setDestination] = useState(destinationOf(event));
   const [mode, setMode] = useState(event.plan?.travelMode ?? "Car");
   const [buffer, setBuffer] = useState(event.plan?.bufferMinutes ?? 15);
@@ -105,6 +106,7 @@ function EventRoute({ event, demo, city }) {
   const notifying = useRef(false);
   const reroute = useRef(null);
   const lastReroute = useRef(0);
+  const [recalculating, setRecalculating] = useState(false);
   const [progress, setProgress] = useState(null);
   const arrivalTargetSaved = route && String(event.plan?.routeDestination) === String(route.destination);
   const savedRoute = Boolean(route && event.plan?.routeMinutes === minutesOf(route)
@@ -119,13 +121,14 @@ function EventRoute({ event, demo, city }) {
   const recordPosition = useEffectEvent(({ coords, timestamp }) => {
     const point = [coords.longitude, coords.latitude];
     setPosition(point);
-    if (notifying.current || !route || !arrivalTargetSaved || coords.accuracy > 60) return;
+    if (notifying.current || !route || coords.accuracy > 50) return;
     const current = routeProgress(route.line, point);
     setProgress({ ...current, timestamp });
     if (current.distanceFromLine > 100 && timestamp - lastReroute.current > 45_000 && !reroute.current) {
       lastReroute.current = timestamp;
       const controller = new AbortController();
       reroute.current = controller;
+      setRecalculating(true);
       workspaceRequest("/navigation/route", {
         method: "POST", body: { origin: point, destination: route.destination, mode }, signal: controller.signal,
       }).then((recalculated) => {
@@ -134,8 +137,14 @@ function EventRoute({ event, demo, city }) {
           setRoute({ ...recalculated, label: route.label });
         }
       }, (failure) => { if (!controller.signal.aborted) setError(failure); })
-        .finally(() => { if (reroute.current === controller) reroute.current = null; });
+        .finally(() => {
+          if (reroute.current === controller) {
+            reroute.current = null;
+            setRecalculating(false);
+          }
+        });
     }
+    if (!arrivalTargetSaved) return;
     matches.current = isArrival(point, route.destination, coords.accuracy) ? matches.current + 1 : 0;
     if (matches.current < 2) return;
     notifying.current = true;
@@ -159,7 +168,7 @@ function EventRoute({ event, demo, city }) {
     };
   }, [tracking, demo]);
 
-  function resetRoute() { setRoute(null); setTracking(false); setArrived(null); setProgress(null); }
+  function resetRoute() { setRoute(null); setTracking(false); setArrived(null); setProgress(null); setRecalculating(false); }
   function locate() {
     setError(null);
     if (!navigator.geolocation || demo) {
@@ -215,7 +224,11 @@ function EventRoute({ event, demo, city }) {
     <EventError error={error ?? save.error ?? arrival.error} />
     {busy && <p role="status">Requesting location estimates…</p>}
     {route && <>
-      <p>{route.label} · {(route.distance / 1000).toFixed(1)} km · {minutesOf(route)} min</p>
+      <p>{route.label} · {tracking && progress
+        ? ((route.distance * (1 - progress.fraction)) / 1000).toFixed(1) + " km remaining · about " + Math.ceil(route.seconds * (1 - progress.fraction) / 60) + " min"
+        : (route.distance / 1000).toFixed(1) + " km · " + minutesOf(route) + " min"}</p>
+      {!tracking && <p className="jm-muted">Route preview{!useCurrent && " from your entered pickup"}.</p>}
+      {recalculating && tracking && <p role="status">Recalculating route…</p>}
       <p>{tracking && progress ? "Live estimated arrival: " : "Estimated arrival if leaving at route calculation: "}
         {labelTime(new Date((tracking && progress ? progress.timestamp : Date.parse(route.estimatedAt))
           + route.seconds * (tracking && progress ? 1 - progress.fraction : 1) * 1000).toISOString())}</p>
@@ -225,13 +238,19 @@ function EventRoute({ event, demo, city }) {
       <RouteMap route={route} demo={demo} position={tracking ? position : null} />
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => save.mutate()} disabled={save.isPending || tracking || (savedRoute && event.plan?.bufferMinutes === buffer)}>Save route to plan</Button>
-        {tracking ? <Button onClick={() => setTracking(false)}>Stop tracking</Button>
+        {tracking ? <Button onClick={() => { setTracking(false); setRecalculating(false); }}>Stop tracking</Button>
           : demo ? <Button disabled={!savedRoute || arrival.isPending || Boolean(arrived)}
             onClick={() => arrival.mutate({ position: route.destination, accuracy: 5 }, { onSuccess: setArrived })}>Simulate arrival</Button>
-          : <Button disabled={!savedRoute || Boolean(arrived)} onClick={() => {
-            if (navigator.geolocation) setTracking(true);
-            else setError(new Error("Location tracking is unavailable in this browser."));
-          }}>Start arrival tracking</Button>}
+          : <Button disabled={save.isPending || Boolean(arrived)} onClick={() => {
+            if (!navigator.geolocation) {
+              setError(new Error("Location tracking is unavailable in this browser."));
+              return;
+            }
+            setError(null);
+            lastReroute.current = 0;
+            if (arrivalTargetSaved) setTracking(true);
+            else save.mutate(undefined, { onSuccess: () => setTracking(true) });
+          }}>{arrivalTargetSaved ? "Start live navigation" : "Save route and start live navigation"}</Button>}
       </div>
     </>}
     {tracking && <p role="status">Tracking arrival…</p>}
@@ -257,7 +276,7 @@ export default function NavigationPage({ eventId }) {
     {!access.ready ? <EventAccessNotice {...access} /> : <>
       {events.isLoading && <p role="status">Loading planned events…</p>}
       <EventError error={events.error} reload={() => events.refetch()} />
-      {detail ? event ? <EventRoute key={event.id + (preferences.data?.city ?? "")} event={event} demo={access.local} city={preferences.data?.city} />
+      {detail ? event ? <EventRoute key={event.id} event={event} demo={access.local} city={preferences.data?.city} />
         : events.isSuccess && <p>No active plan found for this event.</p>
         : <>
           {events.isSuccess && !planned.length && <p>No planned events to navigate.</p>}

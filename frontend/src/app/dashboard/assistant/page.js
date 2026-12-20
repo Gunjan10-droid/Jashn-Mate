@@ -3,7 +3,7 @@ import AssistantPage from "@/components/assistant/AssistantPage";
 
 async function Context({ searchParams }) {
   const params = await searchParams;
-  return <AssistantPage initial={params} />;
+  return <AssistantPage key={JSON.stringify(params)} initial={params} />;
 }
 
 export default function Page({ searchParams }) {

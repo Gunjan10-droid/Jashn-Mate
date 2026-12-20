@@ -677,7 +677,7 @@ Resources:
             FunctionResponseTypes: [ReportBatchItemFailures]
             FilterCriteria:
               Filters:
-                - Pattern: '{"dynamodb":{"Keys":{"sk":{"S":[{"prefix":"GIFT#"},{"prefix":"FESTIVAL#"}]}}}}'
+                - Pattern: '{"dynamodb":{"Keys":{"sk":{"S":[{"prefix":"GIFT#"},{"prefix":"FESTIVAL#"},"PROFILE#PREFERENCES"]}}}}'
 
   NotificationDispatch:
     Type: AWS::Serverless::Function
