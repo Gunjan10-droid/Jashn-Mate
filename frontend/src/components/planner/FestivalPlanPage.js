@@ -24,7 +24,7 @@ function FestivalEditor({ festival, year, initial, path, reload }) {
     ...Object.fromEntries(listFields.map(([key]) => [key, (initial?.[key] ?? []).join("\n")])),
   }));
   const [error, setError] = useState("");
-  const saved = useWorkspaceMutation((body) => workspaceRequest(path, { method: "PUT", body }), [["festival-plan"], ["festivals"]]);
+  const saved = useWorkspaceMutation((body) => workspaceRequest(path, { method: "PUT", body }), [["festival-plan"], ["festivals"], ["gift-targets"]]);
   const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
 
   function submit(event) {
@@ -37,17 +37,13 @@ function FestivalEditor({ festival, year, initial, path, reload }) {
       return;
     }
     setError("");
-    const body = { version: draft.version, notes: draft.notes, status: draft.status, budget: draft.budget === "" ? null : draft.budget, ...lists };
+    const body = { giftRequired: draft.giftRequired ?? false, version: draft.version, notes: draft.notes, status: draft.status, budget: draft.budget === "" ? null : draft.budget, ...lists };
     saved.mutate(body, { onSuccess: (response) => update("version", response.plan.version) });
   }
 
   return <Card className="jm-panel">
     <div className="mb-4 grid gap-2">
-      <AssistantAction kind="festival" target={festival.id + ":" + year} context={festival}
-        onApply={(suggestion) => setDraft((current) => ({
-          ...current, ...suggestion,
-          ...Object.fromEntries(listFields.filter(([key]) => suggestion[key]).map(([key]) => [key, suggestion[key].join("\n")])),
-        }))} />
+      <AssistantAction kind="festival" target={festival.id + ":" + year} />
       <PlanVoice onText={(text) => setDraft((current) => ({ ...current, notes: [current.notes, text].filter(Boolean).join("\n").slice(0, 3000) }))} />
     </div>
     <form onSubmit={submit} className="grid gap-3">
@@ -61,6 +57,8 @@ function FestivalEditor({ festival, year, initial, path, reload }) {
           <option value="draft">Draft</option><option value="planned">Planned</option><option value="completed">Completed</option>
         </Field>
       </div>
+      <label className="flex gap-2"><input type="checkbox" checked={draft.giftRequired ?? false}
+        onChange={(event) => update("giftRequired", event.target.checked)} />A gift is required</label>
       {error && <p className="jm-error" role="alert">{error}</p>}
       <EventError error={saved.error} reload={reload} />
       {saved.isSuccess && <p role="status">Plan saved.</p>}

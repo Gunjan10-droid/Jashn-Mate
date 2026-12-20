@@ -17,6 +17,7 @@ const fields = {
   endTime: time.nullable(),
   venue: text(160),
   address: text(500),
+  pickup: text(500).optional(),
   description: text(3000),
   giftRequired: z.boolean().nullable(),
 };

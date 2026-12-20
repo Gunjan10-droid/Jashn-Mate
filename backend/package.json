@@ -11,6 +11,7 @@
     "@aws-sdk/client-geo-places": "^3.900.0",
     "@aws-sdk/client-geo-routes": "^3.900.0",
     "@aws-sdk/client-s3": "^3.900.0",
+    "@aws-sdk/client-secrets-manager": "^3.1194.0",
     "@aws-sdk/client-sesv2": "^3.900.0",
     "@aws-sdk/client-sfn": "^3.900.0",
     "@aws-sdk/client-textract": "^3.900.0",

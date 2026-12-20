@@ -30,7 +30,10 @@ function useBrowserPreference() {
 }
 
 export function BrowserAlerts() {
-  const { enabledAt, key } = useBrowserPreference();
+  const user = useDashboardUser();
+  const settings = useWorkspaceQuery(["preferences"], user?.sub ? "/me" : null);
+  const { enabledAt: deviceOptIn, key } = useBrowserPreference();
+  const enabledAt = deviceOptIn || (settings.data?.browserAlerts ? 1 : 0);
   const notifications = useWorkspaceQuery(["notifications"], "/notifications", {
     enabled: Boolean(enabledAt), refetchInterval: enabledAt ? 30_000 : false,
   });

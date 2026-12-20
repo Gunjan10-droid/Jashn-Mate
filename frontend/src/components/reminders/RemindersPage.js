@@ -41,7 +41,7 @@ function ReminderEditor({ record, events, emailAvailable, onClose, reload }) {
         {(!record || record.type === "event") && <>
           <Field as="select" label="Notify me" value={settings.preset} onChange={(e) => update("preset", e.target.value)}>
             <option value="week">Seven days before</option><option value="two-days">Two days before</option>
-            <option value="day">One day before</option><option value="hour">One hour before</option><option value="custom">Custom date and time</option>
+            <option value="day">One day before</option><option value="event-day">Event day</option><option value="hour">One hour before</option><option value="custom">Custom date and time</option>
           </Field>
           {settings.preset === "custom" && <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Reminder date" type="date" required value={settings.customDate ?? ""} onChange={(e) => update("customDate", e.target.value || null)} />

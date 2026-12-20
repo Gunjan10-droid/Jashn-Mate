@@ -3,6 +3,7 @@
 import { Suspense } from "react";
 import { usePathname } from "next/navigation";
 import { ArrowUpRight, Bell, LogOut, Menu, TreePine, UserRound } from "lucide-react";
+import { useWorkspaceQuery } from "@/hooks/useWorkspace";
 import Button from "@/components/ui/Button";
 import { dashboardHome, dashboardLinks, isDashboardRouteActive } from "@/lib/dashboard-navigation";
 
@@ -14,7 +15,8 @@ function DashboardRouteTitle() {
 }
 
 export default function Header({ user, onMenu, onNotifications, onSignOut, modal }) {
-  const name = user.name?.trim();
+  const preferences = useWorkspaceQuery(["preferences"], user.sub ? "/me" : null);
+  const name = preferences.data?.displayName || user.name?.trim();
   const label = name || user.email;
   const initials = label ? label.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase() : "";
 

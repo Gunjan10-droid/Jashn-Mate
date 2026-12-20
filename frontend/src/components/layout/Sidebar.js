@@ -19,7 +19,7 @@ export function DashboardBrand({ onNavigate }) {
 function NavigationLinks({ pathname, onNavigate }) {
   const groups = [
     { label: "Workspace", entries: [dashboardHome, dashboardLinks.events, dashboardLinks.festival, dashboardLinks.planner] },
-    { label: "Tools", entries: [dashboardLinks.calendar, dashboardLinks.gifts, dashboardLinks.navigation, dashboardLinks.reminders, dashboardLinks.santa] },
+    { label: "Tools", entries: [dashboardLinks.calendar, dashboardLinks.gifts, dashboardLinks.navigation, dashboardLinks.reminders, dashboardLinks.assistant, dashboardLinks.settings, dashboardLinks.santa] },
   ];
 
   return (

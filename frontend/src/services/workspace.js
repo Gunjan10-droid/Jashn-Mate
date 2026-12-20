@@ -1,19 +1,21 @@
 import { apiRequest } from "@/lib/api";
-import { getUser } from "@/lib/auth";
-import { getConnectedSession } from "@/lib/event-session";
+import { getUser, localDemoEnabled } from "@/lib/auth";
+import { getConnectedSession, refreshConnection } from "@/lib/event-session";
 
-export const localWorkspaceEnabled = process.env.NODE_ENV === "development"
-  && process.env.NEXT_PUBLIC_LOCAL_WORKSPACE === "true";
+export const localWorkspaceEnabled = localDemoEnabled;
 
 export async function workspaceRequest(path, options = {}) {
-  const session = getConnectedSession();
-  if (localWorkspaceEnabled && !session) {
+  if (localWorkspaceEnabled && !getConnectedSession()) {
     const owner = getUser()?.email;
     if (owner) {
       const { localWorkspaceRequest } = await import("./local-workspace");
       return localWorkspaceRequest(owner, path, options);
     }
   }
-  const response = await apiRequest(path, { ...options, accessToken: session?.accessToken });
-  return response.data;
+  try {
+    return (await apiRequest(path, options)).data;
+  } catch (error) {
+    if (error.status !== 401 || !await refreshConnection()) throw error;
+    return (await apiRequest(path, options)).data;
+  }
 }

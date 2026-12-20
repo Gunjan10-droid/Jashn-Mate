@@ -3,13 +3,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { groupByDate } from "../../../../backend/shared/calendar.mjs";
-import { attendanceInstant, byAttendance, departureInstant, destinationOf, isArrival } from "../../../../backend/shared/travel.mjs";
+import { attendanceInstant, byAttendance, departureInstant, destinationOf, isArrival, routeProgress } from "../../../../backend/shared/travel.mjs";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Field from "@/components/workspace/Field";
 import { EventAccessNotice, EventError } from "@/components/events/EventStates";
 import { useEventAccess, useEvents, useEventMutation } from "@/hooks/useEvents";
-import { useWorkspaceMutation } from "@/hooks/useWorkspace";
+import { useWorkspaceMutation, useWorkspaceQuery } from "@/hooks/useWorkspace";
 import { editPlan } from "@/services/events.service";
 import { workspaceRequest } from "@/services/workspace";
 import { emptyPlan } from "@/lib/event-schema.mjs";
@@ -87,8 +87,8 @@ function DayRoutes({ events }) {
   </div>;
 }
 
-function EventRoute({ event, demo }) {
-  const [pickup, setPickup] = useState(event.plan?.pickup ?? "");
+function EventRoute({ event, demo, city }) {
+  const [pickup, setPickup] = useState(event.plan?.pickup || event.pickup || city || "");
   const [destination, setDestination] = useState(destinationOf(event));
   const [mode, setMode] = useState(event.plan?.travelMode ?? "Car");
   const [buffer, setBuffer] = useState(event.plan?.bufferMinutes ?? 15);
@@ -103,6 +103,10 @@ function EventRoute({ event, demo }) {
   const [error, setError] = useState(null);
   const matches = useRef(0);
   const notifying = useRef(false);
+  const reroute = useRef(null);
+  const lastReroute = useRef(0);
+  const [progress, setProgress] = useState(null);
+  const arrivalTargetSaved = route && String(event.plan?.routeDestination) === String(route.destination);
   const savedRoute = Boolean(route && event.plan?.routeMinutes === minutesOf(route)
     && String(event.plan?.routeDestination) === String(route.destination)
     && (event.plan?.destination || destinationOf(event)) === destination && event.plan?.travelMode === mode
@@ -112,10 +116,26 @@ function EventRoute({ event, demo }) {
   })));
   const arrival = useWorkspaceMutation((point) => request("arrival", { eventId: event.id, ...point }), [["notifications"], ["reminders"], ["events"]]);
 
-  const recordPosition = useEffectEvent(({ coords }) => {
+  const recordPosition = useEffectEvent(({ coords, timestamp }) => {
     const point = [coords.longitude, coords.latitude];
     setPosition(point);
-    if (notifying.current || !route || !savedRoute) return;
+    if (notifying.current || !route || !arrivalTargetSaved || coords.accuracy > 60) return;
+    const current = routeProgress(route.line, point);
+    setProgress({ ...current, timestamp });
+    if (current.distanceFromLine > 100 && timestamp - lastReroute.current > 45_000 && !reroute.current) {
+      lastReroute.current = timestamp;
+      const controller = new AbortController();
+      reroute.current = controller;
+      workspaceRequest("/navigation/route", {
+        method: "POST", body: { origin: point, destination: route.destination, mode }, signal: controller.signal,
+      }).then((recalculated) => {
+        if (!controller.signal.aborted) {
+          setProgress(null);
+          setRoute({ ...recalculated, label: route.label });
+        }
+      }, (failure) => { if (!controller.signal.aborted) setError(failure); })
+        .finally(() => { if (reroute.current === controller) reroute.current = null; });
+    }
     matches.current = isArrival(point, route.destination, coords.accuracy) ? matches.current + 1 : 0;
     if (matches.current < 2) return;
     notifying.current = true;
@@ -132,10 +152,14 @@ function EventRoute({ event, demo }) {
     const watch = navigator.geolocation.watchPosition((value) => recordPosition(value),
       () => { setError(new Error("Location tracking stopped. Check location permission and accuracy.")); setTracking(false); },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 });
-    return () => navigator.geolocation.clearWatch(watch);
+    return () => {
+      navigator.geolocation.clearWatch(watch);
+      reroute.current?.abort();
+      reroute.current = null;
+    };
   }, [tracking, demo]);
 
-  function resetRoute() { setRoute(null); setTracking(false); setArrived(null); }
+  function resetRoute() { setRoute(null); setTracking(false); setArrived(null); setProgress(null); }
   function locate() {
     setError(null);
     if (!navigator.geolocation || demo) {
@@ -192,7 +216,11 @@ function EventRoute({ event, demo }) {
     {busy && <p role="status">Requesting location estimates…</p>}
     {route && <>
       <p>{route.label} · {(route.distance / 1000).toFixed(1)} km · {minutesOf(route)} min</p>
-      <p>Estimated arrival if leaving now: {labelTime(new Date(Date.parse(route.estimatedAt) + route.seconds * 1000).toISOString())}</p>
+      <p>{tracking && progress ? "Live estimated arrival: " : "Estimated arrival if leaving at route calculation: "}
+        {labelTime(new Date((tracking && progress ? progress.timestamp : Date.parse(route.estimatedAt))
+          + route.seconds * (tracking && progress ? 1 - progress.fraction : 1) * 1000).toISOString())}</p>
+      {tracking && progress && <p aria-live="polite">Route progress: {Math.round(progress.fraction * 100)}%
+        {progress.distanceFromLine > 100 && " · Off route"}</p>}
       <p>Recommended departure: {labelTime(departureInstant(event, minutesOf(route), buffer))}</p>
       <RouteMap route={route} demo={demo} position={tracking ? position : null} />
       <div className="flex flex-wrap gap-2">
@@ -217,7 +245,10 @@ export default function NavigationPage({ eventId }) {
   const detail = Boolean(eventId);
   const access = useEventAccess();
   const events = useEvents();
-  const planned = (events.data ?? []).filter(activeEvent).sort(byAttendance);
+  const preferences = useWorkspaceQuery(["preferences"], access.connected ? "/me" : null);
+  const asOf = events.dataUpdatedAt;
+  const planned = (events.data ?? []).filter((event) => activeEvent(event)
+    && (detail || Date.parse(attendanceInstant(event)) >= asOf)).sort(byAttendance);
   const event = detail ? planned.find(({ id }) => id === eventId) : null;
   return <div className="grid gap-5">
     {detail && <div><Button href="/dashboard/navigation">All navigation</Button></div>}
@@ -226,7 +257,7 @@ export default function NavigationPage({ eventId }) {
     {!access.ready ? <EventAccessNotice {...access} /> : <>
       {events.isLoading && <p role="status">Loading planned events…</p>}
       <EventError error={events.error} reload={() => events.refetch()} />
-      {detail ? event ? <EventRoute key={event.id} event={event} demo={access.local} />
+      {detail ? event ? <EventRoute key={event.id + (preferences.data?.city ?? "")} event={event} demo={access.local} city={preferences.data?.city} />
         : events.isSuccess && <p>No active plan found for this event.</p>
         : <>
           {events.isSuccess && !planned.length && <p>No planned events to navigate.</p>}

@@ -25,7 +25,7 @@ export function giftCutoff(event, gifts, now) {
   if (!active(event) || !event.giftRequired) return null;
   const start = Date.parse(event.startsAt);
   if (!gifts.length) return start > now ? start : null;
-  const cutoffs = gifts.filter(({ status }) => !["purchased", "delivered"].includes(status)).map(({ deadline }) =>
+  const cutoffs = gifts.filter(({ status, reminderEnabled }) => reminderEnabled !== false && !["purchased", "delivered"].includes(status)).map(({ deadline }) =>
     deadline ? Math.min(start, Date.parse(eventInstant(shift(deadline, 1), "00:00", event.timeZone) ?? event.startsAt)) : start);
   return cutoffs.length && Math.max(...cutoffs) > now ? Math.max(...cutoffs) : null;
 }
@@ -49,9 +49,15 @@ export function reminderDue(row, event, gifts, now = Date.now()) {
   let next;
   if (row.type === "departure") {
     if (event.plan?.attendanceStatus === "skipping" || event.plan?.attendanceStatus === "attended") return null;
-    next = Date.parse(departureInstant(event) ?? "") - 10 * minute;
+    next = Date.parse(departureInstant(event) ?? "") - (row.departureMinutes ?? 10) * minute;
   } else if (row.preset === "custom") {
     next = Date.parse(eventInstant(row.customDate, row.customTime, event.timeZone) ?? "");
+  } else if (row.preset === "event-day") {
+    const date = localDay(start, event.timeZone);
+    const morning = Date.parse(eventInstant(date, "09:00", event.timeZone) ?? "");
+    const midnight = Date.parse(eventInstant(date, "00:00", event.timeZone) ?? "");
+    next = Math.min(morning, start - minute);
+    if (next < midnight) return null;
   } else if (row.preset === "hour") {
     next = start - 60 * minute;
   } else {
@@ -71,6 +77,15 @@ export function scheduled(row, event, gifts, now) {
 
 export function reminderMessage(row, event) {
   if (row.type === "gift") return "A gift purchase is still pending for " + event.name + ".";
-  if (row.type === "departure") return "Leave for " + event.name + " in about ten minutes.";
+  if (row.type === "departure") return "Leave for " + event.name + " in about " + (row.departureMinutes ?? 10) + " minutes.";
   return "Upcoming event: " + event.name + ".";
+}
+
+export function nextWeeklyDigest(now, zone) {
+  const today = localDay(now, zone);
+  const weekday = new Date(today + "T00:00:00Z").getUTCDay();
+  const daysToMonday = (8 - weekday) % 7;
+  const thisMonday = Date.parse(eventInstant(shift(today, daysToMonday), "09:00", zone) ?? "");
+  return thisMonday > now ? thisMonday
+    : Date.parse(eventInstant(shift(today, daysToMonday + 7), "09:00", zone) ?? "");
 }

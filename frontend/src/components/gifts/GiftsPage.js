@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useEvents, useEventAccess } from "@/hooks/useEvents";
 import { useWorkspaceMutation, useWorkspaceQuery } from "@/hooks/useWorkspace";
 import { workspaceRequest } from "@/services/workspace";
@@ -13,7 +13,7 @@ import AssistantAction from "@/components/workspace/AssistantAction";
 import { EventAccessNotice, EventError } from "@/components/events/EventStates";
 
 const initial = { name: "", category: "", plannedBudget: null, actualAmount: null, preference: "undecided",
-  store: "", deadline: null, status: "not-decided", notes: "" };
+  store: "", deadline: null, reminderEnabled: true, status: "not-decided", notes: "" };
 const statuses = { "not-decided": "Not decided", planned: "Planned", purchased: "Purchased", delivered: "Delivered" };
 const cost = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const purchased = (gift) => ["purchased", "delivered"].includes(gift.status);
@@ -22,6 +22,7 @@ const giftData = (value) => Object.fromEntries(Object.keys(initial).map((key) =>
 function GiftEditor({ event, gift, onClose, reload }) {
   const [draft, setDraft] = useState(() => giftData(gift ?? initial));
   const [deleting, setDeleting] = useState(false);
+  const requestId = useRef(null);
   const [validation, setValidation] = useState("");
   const mutation = useWorkspaceMutation(({ method, body }) => workspaceRequest(
     gift ? "/gifts/" + gift.id : "/gifts", {
@@ -36,16 +37,15 @@ function GiftEditor({ event, gift, onClose, reload }) {
       return;
     }
     setValidation("");
-    const body = { gift: { ...draft, status }, ...(gift ? { version: gift.version } : { eventId: event.id }) };
+    requestId.current ??= crypto.randomUUID();
+    const target = event.festivalId ? { festivalId: event.festivalId, year: event.year } : { eventId: event.id };
+    const body = { gift: { ...draft, status }, ...(gift ? { version: gift.version } : { ...target, requestId: requestId.current }) };
     mutation.mutate({ method: gift ? "PATCH" : "POST", body }, { onSuccess: onClose });
   }
 
   return <Modal title={gift ? "Edit gift" : "Add gift"} onClose={() => { if (!mutation.isPending) onClose(); }}>
     <p className="my-2 jm-muted">{event.name} · {event.hostName || "Recipient unspecified"}{event.relationship && " · " + event.relationship}</p>
-    <div className="mb-3"><AssistantAction kind="gift" target={gift?.id ?? event.id} context={{
-      event: event.name, date: event.date, recipient: event.hostName, relationship: event.relationship,
-      budget: draft.plannedBudget ?? event.plan?.budget, deadline: draft.deadline,
-    }} onApply={(suggestion) => setDraft((value) => ({ ...value, ...suggestion }))} /></div>
+    <div className="mb-3"><AssistantAction kind="gift" target={gift?.id ?? event.id} eventId={event.id} festival={event.festivalId ? event : null} /></div>
     <form className="grid gap-3" onSubmit={save}>
       <fieldset className="grid gap-3" disabled={mutation.isPending}>
         <Field label="Selected gift" maxLength={160} value={draft.name} onChange={(e) => set("name", e.target.value)} />
@@ -63,6 +63,8 @@ function GiftEditor({ event, gift, onClose, reload }) {
             {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Field>
         </div>
+        <label className="flex gap-2"><input type="checkbox" checked={draft.reminderEnabled}
+          onChange={(event) => set("reminderEnabled", event.target.checked)} />Enable purchase reminders</label>
         <Field as="textarea" label="Notes" rows={3} maxLength={3000} value={draft.notes} onChange={(e) => set("notes", e.target.value)} />
         {validation && <p role="alert" className="jm-error">{validation}</p>}
         <EventError error={mutation.error} reload={mutation.error?.status === 409 ? reload : undefined} />
@@ -82,11 +84,12 @@ export default function GiftsPage() {
   const access = useEventAccess();
   const events = useEvents();
   const gifts = useWorkspaceQuery(["gifts"], "/gifts");
+  const festivals = useWorkspaceQuery(["gift-targets"], access.connected ? "/gifts/targets" : null);
   const [editing, setEditing] = useState(null);
   const records = gifts.data ?? [];
-  const visible = (events.data ?? []).filter(({ id, giftRequired, status }) => (giftRequired && status !== "cancelled")
-    || records.some((gift) => gift.eventId === id));
-  const byEvent = (id) => records.filter((gift) => gift.eventId === id);
+  const visible = [...(events.data ?? []), ...(festivals.data ?? [])].filter(({ id, giftRequired, status }) => (giftRequired && status !== "cancelled")
+    || records.some((gift) => (gift.eventId ?? gift.festivalKey) === id));
+  const byEvent = (id) => records.filter((gift) => (gift.eventId ?? gift.festivalKey) === id);
   const pending = visible.filter(({ giftRequired, status }) => giftRequired && status === "planned")
     .reduce((count, event) => count + (byEvent(event.id).length ? byEvent(event.id).filter((gift) => !purchased(gift)).length : 1), 0);
 
@@ -94,7 +97,7 @@ export default function GiftsPage() {
     <h1 className="text-2xl font-semibold">Gift management</h1>
     {!access.ready ? <EventAccessNotice {...access} /> : <>
       {(events.isLoading || gifts.isLoading) && <p role="status">Loading gifts…</p>}
-      <EventError error={events.error ?? gifts.error} reload={() => { events.refetch(); gifts.refetch(); }} />
+      <EventError error={events.error ?? gifts.error ?? festivals.error} reload={() => { events.refetch(); gifts.refetch(); if (access.connected) festivals.refetch(); }} />
       {events.isSuccess && gifts.isSuccess && <>
         <Card className="jm-panel">
           <h2 className="font-semibold">Gift budget</h2>

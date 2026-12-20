@@ -9,13 +9,13 @@ import { eventItem, giftsFor, reminderKey, reminderView } from "./reconcile.mjs"
 
 const config = z.strictObject({
   enabled: z.boolean(),
-  preset: z.enum(["week", "two-days", "day", "hour", "custom"]),
+  preset: z.enum(["week", "two-days", "day", "hour", "event-day", "custom"]),
   customDate: z.iso.date().nullable(),
   customTime: z.iso.time({ precision: -1 }).nullable(),
   dailyTime: z.iso.time({ precision: -1 }),
   email: z.boolean(),
 });
-const ruleId = z.string().regex(/^(?:(?:gift|departure)-)?[0-9a-f-]{36}$/i);
+const ruleId = z.string().regex(/^(?:(?:gift|departure|pre-day|event-day)-)?[0-9a-f-]{36}$/i);
 const version = z.int().positive();
 const allowEmail = Boolean(process.env.NOTIFICATION_FROM && process.env.COGNITO_USERINFO_ORIGIN);
 
@@ -52,7 +52,7 @@ export const handler = authenticated(async (request, userId) => {
   switch (request.routeKey) {
     case "GET /reminders":
       return success({ emailAvailable: allowEmail,
-        items: (await listRecords(userId, "REMINDER#")).filter((row) => !row.deleted).map(reminderView) });
+        items: (await listRecords(userId, "REMINDER#")).filter((row) => !row.deleted && !row.festivalKey).map(reminderView) });
     case "POST /reminders": {
       const { eventId, settings } = validate(z.strictObject({ eventId: idSchema, settings: config }), bodyOf(request));
       const old = { ...defaultReminder(eventId, "event"), id: randomUUID() };

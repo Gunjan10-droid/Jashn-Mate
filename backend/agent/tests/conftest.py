@@ -11,6 +11,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 os.environ["AGENT_STORE_PATH"] = ""
+os.environ["AGENT_COGNITO_REQUIRED"] = "false"
+os.environ["AGENT_LOCAL_DEMO"] = "true"
 os.environ["AGENT_PROVIDER"] = "heuristic"
 os.environ.pop("AGENT_OPENAI_API_KEY", None)
 os.environ.pop("AGENT_BEDROCK_ENABLED", None)

@@ -75,16 +75,19 @@ class CognitoAuthenticator:
                 token,
                 signing_key.key,
                 algorithms=["RS256"],
-                audience=self.settings.cognito_app_client_id,
                 issuer=self.issuer,
-                options={"require": ["exp", "iss", "sub"]},
+                options={"require": ["exp", "iss", "sub", "token_use", "client_id"], "verify_aud": False},
             )
+            if (claims.get("token_use") != "access"
+                or claims.get("client_id") != self.settings.cognito_app_client_id
+                or not isinstance(claims.get("sub"), str) or not claims["sub"]):
+                raise CognitoAuthError("An access token for this application is required.")
             return dict(claims)
         except CognitoAuthError:
             raise
         except Exception as exc:
             logger.info("Cognito JWT verification failed: %s", exc)
-            raise CognitoAuthError(f"Invalid or expired token: {exc}") from exc
+            raise CognitoAuthError("Invalid or expired access token.") from exc
 
 
 __all__ = ["CognitoAuthError", "CognitoAuthenticator"]

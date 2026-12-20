@@ -18,6 +18,7 @@ const fields = [
   ["endTime", "End time", "time"],
   ["venue", "Venue", "text", 160],
   ["address", "Venue address", "text", 500],
+  ["pickup", "Optional pickup point", "text", 500],
 ];
 
 export default function EventForm({ draft, onChange, onSave, busy, disabled, error, reload, editing }) {
@@ -69,7 +70,7 @@ export default function EventForm({ draft, onChange, onSave, busy, disabled, err
               onChange={(event) => update("description", event.target.value)} />
           </label>
         </fieldset>
-        <p className="jm-muted">{draft.timeZone ? "Event time zone: " + draft.timeZone : "New events use your browser’s time zone."}</p>
+        <p className="jm-muted">{draft.timeZone ? "Event time zone: " + draft.timeZone : "New events use your preferred time zone or your browser’s time zone."}</p>
         {validation && <p id="event-validation" role="alert" className="jm-error">{validation.message}</p>}
         <EventError error={error} reload={reload} />
         <div><Button variant="primary" type="submit" disabled={busy || disabled}>

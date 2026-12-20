@@ -93,3 +93,22 @@ The API client also classifies cancellation, timeout, network failure, invalid J
 - **Plans** supply planning state and plan activity. Demo mode can also show creation activity from browser-local Festival Celebration plans. Those entries carry a “This browser” label.
 - **Gifts** supply item-level requirements and purchase status and are linked to events.
 - **Reminders** can contribute delivery activity after notification services are implemented.
+
+## Integrated write and session contracts
+
+Requests from Next.js use the same-origin workspace gateway. It forwards a Cognito access token to the API Gateway JWT authorizer. Each Node Lambda derives the owner from the verified subject and accepts only access tokens. Success uses the data envelope and errors contain code, message, request ID and optional details. Authenticate before ownership checks, reject stale writes with 409, and use If-Match on versioned deletes.
+
+| Route | Contract |
+| --- | --- |
+| GET/POST /events and GET/PATCH/DELETE /events/{eventId} | Create accepts event, sourceType and a UUID requestId. Writes use a version and save UTC instants from the event day, time and IANA zone. The event form supports an optional pickup location. |
+| PATCH /events/{eventId}/plan | Versioned edits include attendance, optional departure override, travel data, activities, gift flag and notes. Overrides must precede attendance. |
+| POST /uploads/presign, POST /events/extract and GET /events/extract/{jobId} | Owned private upload, text with optional stable request ID or approved upload ID. Poll for structured draft, notes transcript or terminal failure. No implicit event creation. |
+| GET /calendar, GET /festivals and GET/PUT /festivals/{festivalId}/plan | Same account events and verified catalog. Celebration plans may mark a gift as required. |
+| GET/POST /gifts, GET /gifts/targets and PATCH/DELETE /gifts/{giftId} | Records target an eventId or festivalId and year. Creation supports requestId. A purchase updates the existing gift and disables its participation in reminders. |
+| POST /navigation/geocode, /navigation/route and /navigation/arrival | Verified AWS places/routes, bounds-checked coordinates, and accurate arrival fixes for an owned saved destination. |
+| GET/POST /reminders, PATCH/DELETE /reminders/{reminderId}, GET /notifications and PATCH /notifications/{notificationId} | Reminder preferences and history are per subject. Notice updates accept read state. Weekly summaries and celebration gifts use profile/gift preferences. |
+| GET /me and PATCH /me/preferences | Versioned display name, default pickup, IANA zone, browser alerts and reminder defaults. |
+| POST /assistant/turns | Accepts id, sessionId, target, message and mode (chat, research or draft). Context is reloaded from stored application data. The assistant response includes visible text, provider sources where available, or a preview and draftId. |
+| GET/DELETE /assistant/sessions/{sessionId} and POST /assistant/drafts/{draftId}/confirm | Owned conversation reads/deletes. Saving a draft requires confirm:true and a matching target version, and is atomic and retry-safe. |
+
+The standalone Python agent has a different storage and API contract and is outside the workspace deployment.

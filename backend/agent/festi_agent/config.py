@@ -63,7 +63,8 @@ class Settings(BaseSettings):
     cognito_region: str | None = None
     cognito_user_pool_id: str | None = None
     cognito_app_client_id: str | None = None
-    cognito_required: bool = False
+    cognito_required: bool = True
+    local_demo: bool = False
 
     # Amazon SageMaker AI optional inference endpoint
     sagemaker_endpoint_name: str | None = None
