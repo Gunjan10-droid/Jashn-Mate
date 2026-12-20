@@ -35,24 +35,7 @@ Built for **Winter Hacks** (WeMakeDevs x AWS Builder Center, Dec 17-20, 2026) by
  
 ## Architecture
  
-```mermaid
-flowchart TD
-  B[Browser: Next.js 16 + React 19] --> S[Next.js server: session cookies and request proxy]
-  S <--> C[Amazon Cognito: Google sign-in, PKCE]
-  S --> G[API Gateway: JWT-protected HTTP API]
-  G --> L[Lambda: 12 Node.js functions]
-  L --> D[(DynamoDB)]
-  L --> S3[(S3 invitation staging)]
-  L --> SF[Step Functions: extraction workflow]
-  SF --> X[Textract and Transcribe]
-  SF --> AI[Groq AI models]
-  L --> LOC[Amazon Location]
-  EB[EventBridge Scheduler] --> L
-  L --> SES[SES email]
-  B -.local demo.-> PY[Python agent: FastAPI, 67 tools]
-```
- 
-The browser talks only to the Next.js server. That server keeps the Cognito tokens in encrypted, HTTP-only cookies and forwards workspace calls to API Gateway with the user's token. The standalone Python agent runs separately and answers the AI Assistant page in local demo mode.
+<img width="2400" height="1680" alt="image" src="https://github.com/user-attachments/assets/3a05d888-dbdb-4ffb-aac8-62ac69636650" />
  
 ## Where AWS is used
  
