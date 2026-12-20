@@ -35,7 +35,7 @@ def test_chat_events_reminders_and_extract():
 
     response = client.post(
         "/agent/chat",
-        json={"user_id": user, "session_id": "api_session_1", "message": "Add dentist appointment on 20 Dec at 5 pm"},
+        json={"user_id": user, "session_id": "api_session_1", "message": "Add dentist appointment tomorrow at 5 pm"},
     )
     assert response.status_code == 200
     payload = response.json()

@@ -1,13 +1,7 @@
-name: Deploy Jashn-Mate backend
+name: Prepare Jashn-Mate backend change set
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'backend/**'
-      - 'infrastructure/**'
-      - '.github/workflows/deploy-backend.yml'
 
 permissions: {}
 
@@ -16,8 +10,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    if: github.repository == 'aryan24cse109-dev/Jashn-Mate' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+  preview:
+    if: github.repository == 'aryan24cse109-dev/Jashn-Mate' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -39,6 +33,13 @@ jobs:
       AI_PROVIDER: ${{ vars.AI_PROVIDER }}
       GROQ_SECRET_ARN: ${{ vars.GROQ_SECRET_ARN }}
       GROQ_MODEL_ID: ${{ vars.GROQ_MODEL_ID }}
+      EVENT_EXTRACTION_PROVIDER: ${{ vars.EVENT_EXTRACTION_PROVIDER }}
+      EVENT_EXTRACTION_MODEL_ID: ${{ vars.EVENT_EXTRACTION_MODEL_ID }}
+      IMAGE_EXTRACTION_PROVIDER: ${{ vars.IMAGE_EXTRACTION_PROVIDER }}
+      GROQ_VISION_MODEL_ID: ${{ vars.GROQ_VISION_MODEL_ID }}
+      AUDIO_TRANSCRIPTION_PROVIDER: ${{ vars.AUDIO_TRANSCRIPTION_PROVIDER }}
+      GROQ_TRANSCRIPTION_MODEL_ID: ${{ vars.GROQ_TRANSCRIPTION_MODEL_ID }}
+      PDF_EXTRACTION_PROVIDER: ${{ vars.PDF_EXTRACTION_PROVIDER }}
       BEDROCK_WEB_GROUNDING: ${{ vars.BEDROCK_WEB_GROUNDING }}
       BEDROCK_MODEL_ID: ${{ vars.BEDROCK_MODEL_ID }}
       BEDROCK_RESOURCE_ARNS: ${{ vars.BEDROCK_RESOURCE_ARNS }}
@@ -103,6 +104,13 @@ jobs:
               "AiProvider": "AI_PROVIDER",
               "GroqSecretArn": "GROQ_SECRET_ARN",
               "GroqModelId": "GROQ_MODEL_ID",
+              "EventExtractionProvider": "EVENT_EXTRACTION_PROVIDER",
+              "EventExtractionModelId": "EVENT_EXTRACTION_MODEL_ID",
+              "ImageExtractionProvider": "IMAGE_EXTRACTION_PROVIDER",
+              "GroqVisionModelId": "GROQ_VISION_MODEL_ID",
+              "AudioTranscriptionProvider": "AUDIO_TRANSCRIPTION_PROVIDER",
+              "GroqTranscriptionModelId": "GROQ_TRANSCRIPTION_MODEL_ID",
+              "PdfExtractionProvider": "PDF_EXTRACTION_PROVIDER",
               "BedrockWebGrounding": "BEDROCK_WEB_GROUNDING",
               "BedrockModelId": "BEDROCK_MODEL_ID",
               "BedrockResourceArns": "BEDROCK_RESOURCE_ARNS",
@@ -120,15 +128,32 @@ jobs:
               raise SystemExit("Set all three SES settings together, or leave all three empty.")
           if params["ProvisionNavigationMapKey"] not in ("true", "false"):
               raise SystemExit("PROVISION_NAVIGATION_MAP_KEY must be true or false.")
-          provider = params["AiProvider"]
-          if provider not in ("groq", "bedrock", "disabled"):
-              raise SystemExit("AI_PROVIDER must be groq, bedrock, or disabled.")
-          if provider == "groq" and not params["GroqSecretArn"]:
+          allowed = {
+              "AiProvider": ("", ("groq", "bedrock", "disabled")),
+              "EventExtractionProvider": ("groq", ('groq', 'bedrock', 'disabled')),
+              "ImageExtractionProvider": ("groq", ('groq', 'textract')),
+              "AudioTranscriptionProvider": ("groq", ('groq', 'transcribe')),
+              "PdfExtractionProvider": ("pdf-parser-groq-vision", ('pdf-parser-groq-vision', 'textract')),
+          }
+          for key, (default, values) in allowed.items():
+              params[key] = params[key] or default
+              if params[key] not in values:
+                  raise SystemExit(f"{variables[key]} must be one of: {', '.join(values)}.")
+          uses_groq = any(params[key] in ("groq", "pdf-parser-groq-vision") for key in allowed)
+          if uses_groq and not params["GroqSecretArn"]:
               raise SystemExit("Use GROQ_SECRET_ARN with the exact bootstrap-approved secret ARN.")
-          if provider == "bedrock" and (not params["BedrockModelId"] or any(
+          assistant_bedrock = params["AiProvider"] == "bedrock"
+          extraction_bedrock = params["EventExtractionProvider"] == "bedrock"
+          if assistant_bedrock and not params["BedrockModelId"]:
+              raise SystemExit("Set BEDROCK_MODEL_ID to the approved assistant model.")
+          if extraction_bedrock and not (params["EventExtractionModelId"] or params["BedrockModelId"]):
+              raise SystemExit("Set EVENT_EXTRACTION_MODEL_ID or BEDROCK_MODEL_ID to the approved extraction model.")
+          if (assistant_bedrock or extraction_bedrock) and any(
               not part.strip() or part != part.strip() for part in params["BedrockResourceArns"].split(",")
-          )):
-              raise SystemExit("Bedrock requires a model ID and exact approved ARNs.")
+          ):
+              raise SystemExit("Bedrock requires exact approved model or inference profile ARNs.")
+          params["GroqVisionModelId"] = params["GroqVisionModelId"] or "qwen/qwen3.8-27b"
+          params["GroqTranscriptionModelId"] = params["GroqTranscriptionModelId"] or "whisper-large-v3-turbo"
           params["GroqModelId"] = params["GroqModelId"] or "openai/gpt-oss-120b"
           params["BedrockWebGrounding"] = params["BedrockWebGrounding"] or "false"
           if params["BedrockWebGrounding"] not in ("true", "false"):
@@ -137,7 +162,9 @@ jobs:
               if not params[key]:
                   del params[key]
           out = Path(os.environ["RUNNER_TEMP"]) / "jashn-mate-sam-parameters.json"
-          out.write_text(json.dumps(params), encoding="utf-8")
+          out.write_text(json.dumps([
+              {"ParameterKey": key, "ParameterValue": value} for key, value in params.items()
+          ]), encoding="utf-8")
           PY
 
       - name: Check the application template contract
@@ -174,17 +201,34 @@ jobs:
           role-session-name: jashn-mate-${{ github.run_id }}-${{ github.run_attempt }}
           unset-current-credentials: true
 
-      - name: Deploy the existing application stack
+      - name: Package artifacts and create an unexecuted update change set
         shell: bash
         run: |
-          sam deploy \
+          set -euo pipefail
+          packaged="$RUNNER_TEMP/jashn-mate-packaged.yaml"
+          change_set="samcli-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sam package \
             --template-file .aws-sam/build/template.yaml \
-            --stack-name "$STACK_NAME" \
+            --output-template-file "$packaged" \
             --region "$AWS_REGION" \
             --s3-bucket "$AWS_DEPLOYMENT_ARTIFACT_BUCKET" \
-            --s3-prefix "$STACK_NAME" \
-            --role-arn "$AWS_CLOUDFORMATION_ROLE_ARN" \
-            --capabilities CAPABILITY_NAMED_IAM \
-            --parameter-overrides "file://$RUNNER_TEMP/jashn-mate-sam-parameters.json" \
-            --no-confirm-changeset \
-            --no-fail-on-empty-changeset
+            --s3-prefix "$STACK_NAME"
+          node infrastructure/checks/application-template.mjs "$packaged"
+          aws cloudformation create-change-set \
+            --stack-name "$STACK_NAME" --change-set-name "$change_set" --change-set-type UPDATE \
+            --template-body "file://$packaged" --region "$AWS_REGION" \
+            --role-arn "$AWS_CLOUDFORMATION_ROLE_ARN" --capabilities CAPABILITY_NAMED_IAM \
+            --parameters "file://$RUNNER_TEMP/jashn-mate-sam-parameters.json" >/dev/null
+          if ! aws cloudformation wait change-set-create-complete \
+            --stack-name "$STACK_NAME" --change-set-name "$change_set" --region "$AWS_REGION"; then
+            reason=$(aws cloudformation describe-change-set --stack-name "$STACK_NAME" \
+              --change-set-name "$change_set" --region "$AWS_REGION" --query StatusReason --output text)
+            case "$reason" in
+              *"didn't contain changes"*|*"No updates are to be performed"*) echo "The stack is unchanged."; exit 0 ;;
+              *) echo "::error::CloudFormation did not create the review change set."; exit 1 ;;
+            esac
+          fi
+          echo "Review change set: $change_set. This workflow does not execute it."
+          aws cloudformation describe-change-set --stack-name "$STACK_NAME" \
+            --change-set-name "$change_set" --region "$AWS_REGION" \
+            --query 'Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]' --output table

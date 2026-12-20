@@ -72,7 +72,8 @@ async function deliverEmail(row, now) {
     const attempts = current.emailAttempts + 1;
     const retry = attempts < 4 && ["TooManyRequestsException", "ThrottlingException"].includes(error.name);
     update = retry ? { emailStatus: "pending", emailAttempts: attempts, dueBucket: "EMAIL", dueAt: now + attempts * 60_000 }
-      : { emailStatus: "delivery-unconfirmed", emailAddress: undefined, dueBucket: undefined, dueAt: undefined };
+      : { emailStatus: error.name === "MessageRejected" ? "rejected" : "delivery-unconfirmed",
+        emailAddress: undefined, dueBucket: undefined, dueAt: undefined };
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     const latest = await readRecord(row.userId, row.sk);

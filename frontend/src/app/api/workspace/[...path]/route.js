@@ -39,7 +39,9 @@ async function forward(request, { params }) {
       method: request.method, headers: forwarded, body, ...(body && { duplex: "half" }),
       cache: "no-store", redirect: "error", signal: AbortSignal.any([request.signal, AbortSignal.timeout(29_000)]),
     });
-    return new Response(response.body, { status: response.status, headers });
+    const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-amzn-requestid");
+    return new Response(response.body, { status: response.status,
+      headers: { ...headers, ...(requestId && { "x-request-id": requestId }) } });
   } catch {
     return failure(503, "API_UNAVAILABLE", "The workspace service did not respond.");
   }

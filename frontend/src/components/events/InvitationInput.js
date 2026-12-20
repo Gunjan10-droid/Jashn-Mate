@@ -2,10 +2,10 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Image from "next/image";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
-import { readExtraction, startExtraction, uploadInvitation } from "@/services/events.service";
+import { cancelExtraction, invitationContentType, readExtraction, startExtraction, uploadInvitation } from "@/services/events.service";
 import { EventError } from "./EventStates";
 import RecordAudio from "./RecordAudio";
 
@@ -16,19 +16,23 @@ const methods = [
   ["pdf", "PDF"],
 ];
 
+const terminalStatuses = ["succeeded", "failed", "cancelled"];
+
 const fileTypes = {
   audio: {
-    formats: ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "audio/mpeg", "audio/mp4", "audio/x-m4a"],
+    formats: ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/m4a"],
+    extensions: [".webm", ".ogg", ".wav", ".mp3", ".mp4", ".m4a"],
     label: "audio file",
     maxMiB: 20,
   },
-  image: { formats: ["image/jpeg", "image/png"], label: "JPG or PNG image", maxMiB: 8 },
-  pdf: { formats: ["application/pdf"], label: "PDF", maxMiB: 20 },
+  image: { formats: ["image/jpeg", "image/png"], extensions: [".jpg", ".jpeg", ".png"], label: "JPG or PNG image", maxMiB: 8 },
+  pdf: { formats: ["application/pdf"], extensions: [".pdf"], label: "PDF", maxMiB: 20 },
 };
 
 export default function InvitationInput({ access, onApply }) {
   const { ready, apiConfigured, local } = access;
   const id = useId();
+  const queryClient = useQueryClient();
   const [method, setMethod] = useState("text");
   const [text, setText] = useState("");
   const [selections, setSelections] = useState({});
@@ -56,16 +60,26 @@ export default function InvitationInput({ access, onApply }) {
     queryKey: ["event-extraction", jobId],
     queryFn: ({ signal }) => readExtraction(jobId, signal),
     enabled: ready && Boolean(jobId),
-    refetchInterval: ({ state }) => state.error || ["succeeded", "failed"].includes(state.data?.status) ? false : 4000,
+    refetchInterval: ({ state }) => state.error || terminalStatuses.includes(state.data?.status)
+      ? false : state.data?.status === "processing" ? 8000 : 4000,
     staleTime: Infinity,
   });
+  const cancel = useMutation({
+    mutationFn: async (id) => {
+      await queryClient.cancelQueries({ queryKey: ["event-extraction", id], exact: true });
+      return cancelExtraction(id);
+    },
+    onSuccess: (result, id) => queryClient.setQueryData(["event-extraction", id], result),
+    onError: (_, id) => queryClient.invalidateQueries({ queryKey: ["event-extraction", id], exact: true }),
+  });
   const job = query.data;
-  const running = Boolean(progress || (jobId && !query.isError && !["succeeded", "failed"].includes(job?.status)));
+  const running = Boolean(progress || (jobId && !query.isError && !terminalStatuses.includes(job?.status)));
   const { file, previewUrl } = selections[method] ?? {};
   const type = fileTypes[method];
 
   function resetExtraction() {
     setError(null);
+    cancel.reset();
     setJobId(null);
     setUploadId(null);
   }
@@ -78,7 +92,7 @@ export default function InvitationInput({ access, onApply }) {
       previews.current.delete(method);
     }
 
-    if (nextFile && (!type.formats.includes(nextFile.type.split(";")[0])
+    if (nextFile && (!type.formats.includes(invitationContentType(nextFile))
       || !nextFile.size || nextFile.size > type.maxMiB * 1024 ** 2)) {
       setSelections((current) => ({ ...current, [method]: null }));
       setError(new Error("Choose a non-empty " + type.label + " up to " + type.maxMiB + " MiB."));
@@ -118,6 +132,7 @@ export default function InvitationInput({ access, onApply }) {
     submission.preventDefault();
     if (!ready || running || recordingBusy || task.current || (method === "text" ? !text.trim() : !file)) return;
     setError(null);
+    cancel.reset();
     setJobId(null);
     const controller = new AbortController();
     task.current = controller;
@@ -203,7 +218,7 @@ export default function InvitationInput({ access, onApply }) {
                       event.preventDefault();
                       if (!running && !recordingBusy) selectFile(event.dataTransfer.files[0] ?? null);
                     }}>
-                    <input ref={picker} hidden type="file" accept={type.formats.join(",")}
+                    <input ref={picker} hidden type="file" accept={[...type.formats, ...type.extensions].join(",")}
                       disabled={running || recordingBusy} onChange={(event) => {
                         selectFile(event.target.files?.[0] ?? null);
                         event.target.value = "";
@@ -227,12 +242,18 @@ export default function InvitationInput({ access, onApply }) {
                 Extract details
               </Button></div>
               {running && <p role="status">{progress || "Processing your invitation…"}</p>}
-              <EventError error={error ?? query.error} reload={query.isError ? () => query.refetch() : undefined} />
+              {jobId && !terminalStatuses.includes(job?.status) && (
+                <div><Button variant="secondary" disabled={cancel.isPending} onClick={() => cancel.mutate(jobId)}>
+                  {cancel.isPending ? "Cancelling…" : "Cancel extraction"}
+                </Button></div>
+              )}
+              <EventError error={error ?? cancel.error ?? query.error} reload={query.isError ? () => query.refetch() : undefined} />
+              {job?.status === "cancelled" && <p role="status">Extraction cancelled.</p>}
               {job?.status === "failed" && <p className="jm-error" role="alert">{job.message}</p>}
               {job?.status === "succeeded" && (
                 <div className="flex flex-wrap items-center gap-3">
                   <p role="status">Extraction finished. Review the details before saving.</p>
-                  <Button onClick={() => {
+                  <Button disabled={cancel.isPending} onClick={() => {
                     onApply(job.result, job.sourceType);
                     setJobId(null);
                   }}>Use extracted details</Button>

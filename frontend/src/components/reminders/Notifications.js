@@ -22,6 +22,14 @@ function getPreference(key) {
   try { return key ? Number(localStorage.getItem(key)) || 0 : 0; } catch { return 0; }
 }
 
+const deliveryLabels = {
+  pending: "Email queued",
+  sending: "Sending email",
+  sent: "Email accepted by the delivery service",
+  rejected: "Email rejected by the delivery service",
+  "delivery-unconfirmed": "Email delivery unconfirmed",
+};
+
 function useBrowserPreference() {
   const user = useDashboardUser();
   const key = user ? prefix + (user.sub ?? user.email) : null;
@@ -88,7 +96,7 @@ export default function Notifications() {
     <ul className="divide-y divide-[var(--jm-line)]">
       {(list.data ?? []).map((notice) => <li key={notice.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
         <div><p className={!notice.read ? "font-semibold" : undefined}>{notice.message}</p>
-          <p className="jm-muted">{formatTimestamp(notice.createdAt)}{notice.emailStatus && " · Email " + notice.emailStatus}</p></div>
+          <p className="jm-muted">{formatTimestamp(notice.createdAt)}{deliveryLabels[notice.emailStatus] && " · " + deliveryLabels[notice.emailStatus]}</p></div>
         {!notice.read && <Button disabled={mark.isPending} onClick={() => mark.mutate(notice.id)}>Mark read</Button>}
       </li>)}
     </ul>

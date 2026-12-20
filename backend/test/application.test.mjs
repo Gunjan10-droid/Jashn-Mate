@@ -6,6 +6,12 @@ import { beforeEach, mock, test } from "node:test";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { GeoPlacesClient } from "@aws-sdk/client-geo-places";
 import { GeoRoutesClient } from "@aws-sdk/client-geo-routes";
+import { S3Client, CopyObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { TextractClient, StartDocumentTextDetectionCommand, GetDocumentTextDetectionCommand } from "@aws-sdk/client-textract";
+import { TranscribeClient, StartTranscriptionJobCommand, GetTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
+import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { invitationPdf, invitationPng, invitationWav } from "../tests/fixtures/media-fixtures.mjs";
+import { extractedFields } from "../shared/event-schema.mjs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { eventConflicts } from "../shared/calendar.mjs";
@@ -15,7 +21,15 @@ Object.assign(process.env, {
   EVENTS_TABLE: "test-events",
   WORKSPACE_TABLE: "test-workspace",
   JOBS_TABLE: "test-jobs",
+  UPLOAD_BUCKET: "test-invitations",
+  TRANSCRIBE_ROLE_ARN: "arn:aws:iam::111111111111:role/test-transcribe",
+  AWS_ACCESS_KEY_ID: "offline-test-key",
+  AWS_SECRET_ACCESS_KEY: "offline-test-secret",
   AI_PROVIDER: "bedrock",
+  EVENT_EXTRACTION_PROVIDER: "bedrock",
+  IMAGE_EXTRACTION_PROVIDER: "textract",
+  PDF_EXTRACTION_PROVIDER: "textract",
+  AUDIO_TRANSCRIPTION_PROVIDER: "transcribe",
   BEDROCK_REGION: "ap-south-1",
   BEDROCK_MODEL_ID: "offline-model",
   EXTRACTION_WORKFLOW: "offline-extraction",
@@ -411,4 +425,330 @@ test("festival gifts are scoped to an eligible owned plan and idempotent on retr
   assert.equal((await request(gifts, "POST /gifts", { body })).status, 200);
   assert.equal((await request(gifts, "GET /gifts")).data.length, 1);
   assert.equal((await request(gifts, "GET /gifts/targets")).data[0].festivalId, "diwali");
+});
+
+test("all invitation types complete a synthetic workflow without writing an event before confirmation", async (t) => {
+  const fixture = {
+    image: { mime: "image/png", bytes: Buffer.from("89504e470d0a1a0a", "hex") },
+    pdf: { mime: "application/pdf", bytes: Buffer.from("%PDF-1.7") },
+    audio: { mime: "audio/x-m4a", bytes: Buffer.from("0000000066747970", "hex") },
+  };
+  let activeType;
+  let activeId;
+  let reads = 0;
+  t.mock.method(SFNClient.prototype, "send", async (command) => {
+    assert.ok(command instanceof StartExecutionCommand);
+    assert.match(command.input.name, /^[a-f0-9]{64}$/);
+    return {};
+  });
+  t.mock.method(S3Client.prototype, "send", async (command) => {
+    const { mime, bytes } = fixture[activeType];
+    if (command instanceof HeadObjectCommand) return { ETag: "'test'", ContentType: mime, ContentLength: bytes.length };
+    if (command instanceof CopyObjectCommand) {
+      assert.ok(command.input.Key.startsWith("processing/"));
+      assert.equal(command.input.CopySourceIfMatch, "'test'");
+      return {};
+    }
+    assert.ok(command instanceof GetObjectCommand);
+    if (command.input.Range) return { Body: { transformToByteArray: async () => bytes } };
+    assert.equal(command.input.Key, "transcripts/" + activeId + ".json");
+    return { Body: { transformToString: async () => JSON.stringify({ results: { transcripts: [{ transcript: "Dinner at the Hall" }] } }) } };
+  });
+  t.mock.method(TextractClient.prototype, "send", async (command) => {
+    if (command instanceof StartDocumentTextDetectionCommand) {
+      assert.ok(command.input.DocumentLocation.S3Object.Name.startsWith("processing/"));
+      return { JobId: "mock-doc" };
+    }
+    assert.ok(command instanceof GetDocumentTextDetectionCommand);
+    if (++reads === 1) return { JobStatus: "IN_PROGRESS" };
+    return { JobStatus: "SUCCEEDED", DocumentMetadata: { Pages: 2 },
+      Blocks: [{ BlockType: "LINE", Text: command.input.NextToken ? "Town Hall" : "Dinner" }],
+      ...(!command.input.NextToken && { NextToken: "second-page" }) };
+  });
+  t.mock.method(TranscribeClient.prototype, "send", async (command) => {
+    if (command instanceof StartTranscriptionJobCommand) {
+      assert.equal(command.input.MediaFormat, "m4a");
+      assert.equal(command.input.OutputKey, "transcripts/" + activeId + ".json");
+      return {};
+    }
+    assert.ok(command instanceof GetTranscriptionJobCommand);
+    return { TranscriptionJob: { TranscriptionJobStatus: ++reads === 1 ? "IN_PROGRESS" : "COMPLETED" } };
+  });
+  t.mock.method(BedrockRuntimeClient.prototype, "send", async (command) => {
+    const invitation = JSON.parse(command.input.messages[0].content[0].text).invitation;
+    assert.match(invitation, /Dinner/);
+    if (["image", "pdf"].includes(activeType)) assert.match(invitation, /Town Hall/);
+    return { output: { message: { content: [{ text: '{"name":"Dinner","date":null,"startTime":null}' }] } } };
+  });
+
+  for (const sourceType of ["text", "image", "pdf", "audio"]) {
+    activeType = sourceType;
+    reads = 0;
+    let body = { sourceType, text: "Dinner" };
+    if (sourceType !== "text") {
+      const { mime, bytes } = fixture[sourceType];
+      const reservation = await request(extraction, "POST /uploads/presign",
+        { body: { sourceType, contentType: mime, size: bytes.length } });
+      assert.equal(reservation.status, 201);
+      assert.match(reservation.data.fields.key, /^incoming\//);
+      body = { sourceType, uploadId: reservation.data.id };
+    }
+    const start = await request(extraction, "POST /events/extract", { body });
+    assert.equal(start.status, 202);
+    activeId = start.data.id;
+    const payload = { userId: user, id: activeId };
+    if (sourceType !== "text") {
+      assert.equal((await extractionWorker(payload)).done, false);
+      assert.equal((await extractionWorker(payload)).done, false);
+    }
+    assert.deepEqual(await extractionWorker(payload), { ...payload, done: true, failed: false });
+    const stored = await request(extraction, "GET /events/extract/{jobId}", { path: { jobId: activeId } });
+    assert.equal(stored.data.status, "succeeded");
+    assert.equal(stored.data.result.name, "Dinner");
+    assert.equal(stored.data.result.date, null);
+    assert.equal(stored.data.result.startTime, null);
+    assert.equal((await request(extraction, "GET /events/extract/{jobId}", { path: { jobId: activeId }, owner: other })).status, 404);
+  }
+  assert.equal((await request(events, "GET /events")).data.length, 0);
+  const confirmed = await create();
+  const calendar = await request(festivals, "GET /calendar", { query: { year: "2050" } });
+  assert.equal(calendar.data.events[0].id, confirmed.id);
+});
+
+test("provider entitlement failures are terminal and disclose no raw service details", async (t) => {
+  const id = randomUUID();
+  const staged = Buffer.from("89504e470d0a1a0a", "hex");
+  const row = { id, userId: user, sourceType: "image", status: "queued", extension: "png",
+    contentType: "image/png", size: staged.length, key: "incoming/" + id + ".png",
+    deadlineAt: Date.now() + 60_000, expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+  write("Put", { TableName: "test-jobs", Item: row });
+  t.mock.method(S3Client.prototype, "send", async (command) => command instanceof HeadObjectCommand
+    ? { ETag: "test", ContentLength: staged.length, ContentType: "image/png" } : command instanceof GetObjectCommand
+      ? { Body: { transformToByteArray: async () => staged } } : {});
+  t.mock.method(TextractClient.prototype, "send", async () => {
+    throw Object.assign(new Error("private-invitation-test-detail"), { name: "SubscriptionRequiredException" });
+  });
+  assert.equal((await extractionWorker({ userId: user, id })).failed, true);
+  const status = await request(extraction, "GET /events/extract/{jobId}", { path: { jobId: id } });
+  assert.equal(status.data.code, "EXTRACTION_SERVICE_UNAVAILABLE");
+  assert.match(status.data.message, /Amazon Textract/);
+  assert.doesNotMatch(JSON.stringify(status), /private-invitation-test-detail/);
+});
+
+test("duplicate text requests use tenant-scoped executions and reject different text under a completed key", async (t) => {
+  const names = [];
+  t.mock.method(SFNClient.prototype, "send", async (command) => { names.push(command.input.name); return {}; });
+  t.mock.method(BedrockRuntimeClient.prototype, "send", async () => ({ output: { message: { content: [{text: '{}'}] } } }));
+  const id = randomUUID();
+  const body = { sourceType: "text", text: "Invitation", requestId: id };
+  await request(extraction, "POST /events/extract", { body });
+  await request(extraction, "POST /events/extract", { body });
+  await request(extraction, "POST /events/extract", { body, owner: other });
+  assert.equal(names.length, 3);
+  assert.equal(names[0], names[1]);
+  assert.notEqual(names[0], names[2]);
+  await extractionWorker({ userId: user, id });
+  assert.equal((await request(extraction, "POST /events/extract", { body: { ...body, text: "Different" } })).status, 409);
+});
+
+function withEnvironment(t, values) {
+  const previous = Object.fromEntries(Object.keys(values).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, values);
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
+test("Groq media jobs use direct processing, preserve source text and require confirmation", async (t) => {
+  const env = {
+    EVENT_EXTRACTION_PROVIDER: "groq",
+    IMAGE_EXTRACTION_PROVIDER: "groq",
+    PDF_EXTRACTION_PROVIDER: "pdf-parser-groq-vision",
+    AUDIO_TRANSCRIPTION_PROVIDER: "groq",
+    GROQ_SECRET_ARN: "arn:aws:secretsmanager:ap-south-1:111111111111:secret:offline-groq",
+  };
+  withEnvironment(t, env);
+  const secret = t.mock.method(SecretsManagerClient.prototype, "send", async (command) => {
+    assert.ok(command instanceof GetSecretValueCommand);
+    assert.equal(command.input.SecretId, env.GROQ_SECRET_ARN);
+    return { SecretString: JSON.stringify({ credential: "gsk_offline", marker: "other" }) };
+  });
+  const textract = t.mock.method(TextractClient.prototype, "send", rejectNetwork);
+  const transcribe = t.mock.method(TranscribeClient.prototype, "send", rejectNetwork);
+  const bedrock = t.mock.method(BedrockRuntimeClient.prototype, "send", rejectNetwork);
+  t.mock.method(SFNClient.prototype, "send", async () => ({}));
+  const formats = {
+    image: { type: "image", mime: "image/png", bytes: invitationPng() },
+    textPdf: { type: "pdf", mime: "application/pdf", bytes: invitationPdf(["Dinner at Cedar House", "Second page 2050-12-24"]) },
+    scanPdf: { type: "pdf", mime: "application/pdf", bytes: invitationPdf([null, "Second page 2050-12-24", null]) },
+    audio: { type: "audio", mime: "audio/wav", bytes: invitationWav() },
+    webm: { type: "audio", mime: "audio/webm", bytes: Buffer.concat([Buffer.from("1a45dfa3", "hex"), Buffer.from("A_OPUS")]) },
+  };
+  const eventFields = Object.fromEntries(extractedFields.map((field) => [field, details[field] || null]));
+  eventFields.giftRequired = false;
+  let selected;
+  let transcript;
+  let expectedInput;
+  const calls = [];
+  t.mock.method(S3Client.prototype, "send", async (command) => {
+    const { bytes, mime } = selected;
+    if (command instanceof HeadObjectCommand) return { ETag: "version", ContentLength: bytes.length, ContentType: mime };
+    if (command instanceof CopyObjectCommand) {
+      assert.equal(command.input.CopySourceIfMatch, "version");
+      assert.match(command.input.Key, /^processing\//);
+      return {};
+    }
+    assert.ok(command instanceof GetObjectCommand);
+    assert.match(command.input.Key, /^processing\//);
+    return { ContentType: mime, ContentLength: bytes.length, Body: { transformToByteArray: async () => bytes } };
+  });
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(request.headers.Authorization, "Bearer gsk_offline");
+    assert.ok(request.signal instanceof AbortSignal);
+    if (url.endsWith("/audio/transcriptions")) {
+      assert.ok(request.body instanceof FormData);
+      assert.equal(request.body.get("model"), "whisper-large-v3-turbo");
+      assert.equal(request.body.get("response_format"), "json");
+      assert.equal(request.body.has("language"), false);
+      assert.equal(request.body.get("file").type, selected.mime);
+      assert.deepEqual(Buffer.from(await request.body.get("file").arrayBuffer()), selected.bytes);
+      calls.push("audio");
+      return Response.json({ text: transcript });
+    }
+    assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
+    const body = JSON.parse(request.body);
+    assert.equal(body.tools, undefined);
+    if (body.model === "qwen/qwen3.8-27b") {
+      assert.match(body.messages[0].content[0].text, /untrusted/);
+      assert.match(body.messages[0].content[1].image_url.url, /^data:image\/png;base64,iVBOR/);
+      const rendered = Buffer.from(body.messages[0].content[1].image_url.url.split(",")[1], "base64");
+      assert.ok(rendered.length > 50);
+      calls.push("vision");
+      return Response.json({ choices: [{ message: { content: calls.filter((kind) => kind === "vision").length === 3 ? "Cedar House" : "Dinner at Cedar House" } }] });
+    }
+    assert.equal(body.model, "openai/gpt-oss-120b");
+    assert.equal(body.response_format.json_schema.strict, true);
+    assert.match(body.messages[0].content, /untrusted/);
+    assert.equal(JSON.parse(body.messages[1].content).invitation, expectedInput);
+    calls.push("structured");
+    return Response.json({ choices: [{ message: { content: JSON.stringify(eventFields) } }] });
+  });
+
+  async function complete(type, purpose) {
+    let body = { sourceType: "text", text: expectedInput };
+    if (type) {
+      selected = formats[type];
+      const reservation = await request(extraction, "POST /uploads/presign", {
+        body: { sourceType: selected.type, contentType: selected.mime, size: selected.bytes.length },
+      });
+      assert.equal(reservation.status, 201);
+      body = { sourceType: selected.type, uploadId: reservation.data.id, purpose };
+    }
+    const accepted = await request(extraction, "POST /events/extract", { body });
+    assert.equal(accepted.status, 202);
+    const payload = { userId: user, id: accepted.data.id };
+    const path = { jobId: payload.id };
+    if (type) {
+      assert.deepEqual(await extractionWorker(payload), { ...payload, done: false, failed: false, direct: true });
+      const status = await request(extraction, "GET /events/extract/{jobId}", { path });
+      assert.equal(status.data.status, "processing");
+      assert.equal(status.data.stagedKey, undefined);
+      assert.equal(status.data.mediaProvider, undefined);
+    }
+    assert.deepEqual(await extractionWorker(payload), { ...payload, done: true, failed: false });
+    assert.deepEqual(await extractionWorker(payload), { ...payload, done: true, failed: false });
+    const status = await request(extraction, "GET /events/extract/{jobId}", { path });
+    assert.equal(status.data.status, "succeeded");
+    assert.equal((await request(extraction, "GET /events/extract/{jobId}", { path, owner: other })).status, 404);
+    return status.data.result;
+  }
+
+  expectedInput = "Dinner at Cedar House";
+  const text = await complete();
+  assert.deepEqual(await complete("image"), text);
+  expectedInput = "Dinner at Cedar House\nSecond page 2050-12-24";
+  assert.deepEqual(await complete("textPdf"), text);
+  expectedInput += "\nCedar House";
+  assert.deepEqual(await complete("scanPdf"), text);
+  for (const original of ["Dinner at Cedar House", "कल Cedar House में रात्रिभोज है।", "कल dinner at Cedar House"]) {
+    transcript = expectedInput = original;
+    assert.deepEqual(await complete("audio"), text);
+  }
+  assert.deepEqual(await complete("webm", "notes"), { notes: transcript });
+  assert.equal(calls.filter((kind) => kind === "vision").length, 3);
+  assert.equal(calls.filter((kind) => kind === "audio").length, 4);
+  assert.equal(calls.filter((kind) => kind === "structured").length, 7);
+  assert.equal(secret.mock.callCount(), 1);
+  for (const service of [textract, transcribe, bedrock]) assert.equal(service.mock.callCount(), 0);
+  assert.equal(text.address, null);
+  assert.equal(text.giftRequired, false);
+  assert.equal((await request(events, "GET /events")).data.length, 0);
+  const confirmed = await request(events, "POST /events", { body: {
+    ...createBody(), sourceType: "image", event: { ...details, name: text.name, venue: text.venue },
+  } });
+  assert.equal(confirmed.status, 201);
+  const dashboard = await request(events, "GET /dashboard");
+  assert.equal(dashboard.data.upcomingEvents[0].id, confirmed.data.id);
+  const calendar = await request(festivals, "GET /calendar", { query: { year: "2050" } });
+  assert.equal(calendar.data.events[0].id, confirmed.data.id);
+});
+
+test("Groq failures are terminal, bounded, and return safe status codes", async (t) => {
+  withEnvironment(t, { EVENT_EXTRACTION_PROVIDER: "groq", GROQ_API_KEY: "offline" });
+  t.mock.method(SFNClient.prototype, "send", async () => ({}));
+  let mode;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    if (mode === "timeout") throw new DOMException("private invitation detail", "TimeoutError");
+    if (mode === "invalid") return Response.json({ choices: [{ message: { content: "private invitation detail" } }] });
+    return Response.json({ error: { message: "private invitation detail" } }, { status: 429 });
+  });
+  for (const [failure, code] of [["limited", "AI_RATE_LIMITED"], ["timeout", "AI_TIMEOUT"], ["invalid", "AI_INVALID_OUTPUT"]]) {
+    mode = failure;
+    const started = await request(extraction, "POST /events/extract", { body: { sourceType: "text", text: "Dinner" } });
+    const payload = { userId: user, id: started.data.id };
+    assert.equal((await extractionWorker(payload)).failed, true);
+    assert.equal((await extractionWorker(payload)).failed, true);
+    const result = await request(extraction, "GET /events/extract/{jobId}", { path: { jobId: payload.id } });
+    assert.equal(result.data.code, code);
+    assert.doesNotMatch(JSON.stringify(result), /private invitation detail/);
+  }
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("cancellation is owner-scoped, idempotent, and discards in-flight provider results", async (t) => {
+  withEnvironment(t, { EVENT_EXTRACTION_PROVIDER: "groq", GROQ_API_KEY: "offline" });
+  t.mock.method(SFNClient.prototype, "send", async () => ({}));
+  const accepted = await request(extraction, "POST /events/extract", { body: { sourceType: "text", text: "Dinner" } });
+  const path = { jobId: accepted.data.id };
+  const stop = (owner) => request(extraction, "DELETE /events/extract/{jobId}", { path, owner });
+  assert.equal((await stop(other)).status, 404);
+  assert.equal((await stop(null)).status, 401);
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    assert.equal((await stop(user)).data.status, "cancelled");
+    const content = JSON.stringify(Object.fromEntries(extractedFields.map((field) => [field, null])));
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const payload = { userId: user, id: path.jobId };
+  assert.equal((await extractionWorker(payload)).done, true);
+  assert.equal((await extractionWorker(payload)).done, true);
+  assert.equal(fetch.mock.callCount(), 1);
+  const stopped = await stop(user);
+  assert.equal(stopped.data.status, "cancelled");
+  assert.equal(stopped.data.result, undefined);
+  assert.equal((await request(events, "GET /events")).data.length, 0);
+});
+
+test("PDF limits and unsupported media fail before provider requests", async () => {
+  const { readPdf } = await import("../events/pdf-invitation.mjs");
+  const { readDirectMedia } = await import("../events/media-extraction.mjs");
+  await assert.rejects(readPdf(Buffer.from("%PDF-1.7\nbroken"), rejectNetwork), { code: "INVITATION_UNREADABLE" });
+  await assert.rejects(readPdf(invitationPdf(Array(21).fill("Dinner")), rejectNetwork), /1 to 20 pages/);
+  await assert.rejects(readPdf(invitationPdf(Array(5).fill(null)), rejectNetwork), /four scanned pages/);
+  await assert.rejects(readDirectMedia({ sourceType: "image", mediaProvider: "groq", extension: "png" },
+    Buffer.alloc(3 * 1024 ** 2)), { code: "FILE_TOO_LARGE" });
+  await assert.rejects(readDirectMedia({ sourceType: "audio", mediaProvider: "groq", extension: "ogg" },
+    Buffer.from("OggS invalid format")), { code: "INVITATION_UNREADABLE" });
 });
