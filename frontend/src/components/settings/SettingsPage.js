@@ -58,14 +58,14 @@ function Preferences({ initial }) {
 export default function SettingsPage() {
   const access = useEventAccess();
   const { user, signOut } = useDashboardSession();
-  const query = useWorkspaceQuery(["preferences"], access.connected ? "/me" : null);
+  const query = useWorkspaceQuery(["preferences"], access.ready ? "/me" : null);
   return <div className="grid gap-5">
     <h1 className="text-2xl font-semibold">Settings</h1>
     <Card className="jm-panel">
       <p>{user?.email}</p>
       <Button onClick={signOut}>Sign out</Button>
     </Card>
-    {!access.connected || !access.ready ? <EventAccessNotice {...access} /> : <Card className="jm-panel">
+    {!access.ready ? <EventAccessNotice {...access} /> : <Card className="jm-panel">
       {query.isLoading && <p role="status">Loading settings…</p>}
       <EventError error={query.error} reload={() => query.refetch()} />
       {query.data && <Preferences initial={query.data} />}

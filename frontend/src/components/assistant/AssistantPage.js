@@ -52,7 +52,7 @@ export default function AssistantPage({ initial }) {
   const sessionPath = activeSessionId ? "/assistant/sessions/" + encodeURIComponent(activeSessionId)
     : "/assistant/sessions/current?target=" + encodeURIComponent(targetKey);
   const sessions = useWorkspaceQuery(queryKey, validTarget && !fresh ? sessionPath : null,
-    { enabled: access.connected, retry: false });
+    { enabled: access.ready, retry: false });
   const turns = useMutation({
     mutationFn: (body) => workspaceRequest("/assistant/turns", { method: "POST", body, timeoutMs: 29_000 }),
   });
@@ -99,7 +99,7 @@ export default function AssistantPage({ initial }) {
     : isFestival ? "/dashboard/planner/festivals/" + festivalId + "/" + year : "/dashboard/planner/" + eventId;
   return <div className="grid gap-5">
     <h1 className="text-2xl font-semibold">AI Assistant</h1>
-    {!access.connected || !access.ready ? <EventAccessNotice {...access} /> : <Card className="jm-panel">
+    {!access.ready ? <EventAccessNotice {...access} /> : <Card className="jm-panel">
       <form className="grid gap-3" onSubmit={submit}>
         <fieldset className="grid gap-3" disabled={turns.isPending || confirm.isPending}>
           <Field as="select" label="Planning context" value={kind} onChange={(event) => {

@@ -220,6 +220,11 @@ def test_aws_api_endpoints_fail_open_and_cognito_middleware(monkeypatch):
     monkeypatch.setattr(app_module.settings, "cognito_region", "us-east-1")
     unauthorized = client.get("/agent/tools")
     assert unauthorized.status_code == 401
+    # A browser preflight carries no token; it must still get CORS headers, while the real request stays protected.
+    preflight = client.options("/agent/chat", headers={
+        "Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"})
+    assert preflight.status_code == 200 and preflight.headers.get("access-control-allow-origin")
+    assert client.post("/agent/chat", json={"user_id": "u", "message": "hi"}).status_code == 401
     assert client.get("/health").status_code == 200
     monkeypatch.setattr(app_module.CognitoAuthenticator, "verify", lambda self, token: {"sub": "u-1", "email": "u@example.com"})
     me = client.get("/agent/auth/me", headers={"Authorization": "Bearer test"})
